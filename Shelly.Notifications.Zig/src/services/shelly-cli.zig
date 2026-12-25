@@ -60,7 +60,7 @@ pub const ShellyCli = struct {
     }
 
     pub fn check_updates(self: ShellyCli) !std.json.Parsed(CheckUpdates) {
-        const result = try self.exec(&.{ "shelly", "-P", "--ui-mode" });
+        const result = try self.exec(&.{ "shelly", "all", "update", "list", "--ui-mode" });
         defer self.allocator.free(result.stdout);
         defer self.allocator.free(result.stderr);
 

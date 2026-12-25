@@ -51,8 +51,8 @@ pub const root_options = [_]Option{
     core.globalStringOption("--config", &.{}, "Read native package configuration from this file"),
     core.globalStringOption(
         "--aur-url",
-        &.{},
-        "Base URL of the AUR service used for Git clones and RPC requests",
+        &.{"--aur-urls"},
+        "Ordered AUR service URLs (repeat or separate with |)",
     ),
     hiddenGlobalFlag(
         "--auto-confirm-cache-clean",

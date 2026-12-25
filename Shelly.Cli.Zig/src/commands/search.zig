@@ -64,6 +64,7 @@ const LocalPackage = struct {
 };
 
 pub const AurPackage = struct {
+    aur_base: ?[]const u8 = null,
     id: i64 = 0,
     name: []const u8,
     package_base_id: i64 = 0,
@@ -1077,6 +1078,7 @@ fn writeAurPackagesJson(writer: *std.Io.Writer, packages: []const AurPackage) !v
         try field(&json, "Name", package.name);
         try field(&json, "PackageBaseId", package.package_base_id);
         try field(&json, "PackageBase", package.package_base);
+        try field(&json, "AurBase", package.aur_base);
         try field(&json, "Version", package.version);
         try field(&json, "Description", package.description);
         try field(&json, "Url", package.url);
@@ -1360,6 +1362,7 @@ fn copyAurPackage(allocator: std.mem.Allocator, package: PackageManager.aur.mode
         .name = try allocator.dupe(u8, package.name),
         .package_base_id = package.package_base_id,
         .package_base = try allocator.dupe(u8, package.package_base),
+        .aur_base = try copyOptionalString(allocator, package.aur_base),
         .version = try allocator.dupe(u8, package.version),
         .description = try copyOptionalString(allocator, package.description),
         .url = try copyOptionalString(allocator, package.url),

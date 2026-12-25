@@ -1,7 +1,7 @@
 //! AUR base URL resolution for the CLI.
 //!
 //! Precedence:
-//!   1. `--aur-url` command-line option
+//!   1. `--aur-urls` command-line option
 //!   2. `AurUrl` from the invoking user's XDG Shelly configuration
 //!   3. `https://aur.archlinux.org` (default)
 
@@ -11,21 +11,21 @@ const parser = @import("../cli/parser.zig");
 const runtime = @import("../runtime/context.zig");
 
 pub const config_key = "AurUrl";
-pub const option_name = "--aur-url";
+pub const option_name = "--aur-urls";
 pub const default_base = "https://aur.archlinux.org";
 
-/// Returns the raw `--aur-url` override carried by an invocation.
+/// Returns the raw `--aur-urls` override carried by an invocation.
 pub fn overrideValue(invocation: *const parser.Invocation) ?[]const u8 {
     for (invocation.options) |option| {
-        if (std.mem.eql(u8, option.name, option_name)) return option.value;
+        if (std.mem.eql(u8, option.name, option_name) or std.mem.eql(u8, option.name, "--aur-url")) return option.value;
     }
     return null;
 }
 
-/// Resolves the effective AUR base URL from CLI override, config, or default.
+/// Resolves the effective ordered AUR base URLs from CLI override, config, or default.
 pub fn resolve(context: *runtime.RuntimeContext, override: ?[]const u8) ![]const u8 {
     if (override) |value| {
-        if (!isValidBase(value)) return error.InvalidAurUrl;
+        if (!isValidList(value)) return error.InvalidAurUrl;
         return std.mem.trim(u8, value, " \t\r\n");
     }
     const manager = config_manager.Manager.init(context);
@@ -33,11 +33,11 @@ pub fn resolve(context: *runtime.RuntimeContext, override: ?[]const u8) ![]const
         error.HomeNotConfigured, error.FileNotFound => return default_base,
         else => return err,
     } orelse return default_base;
-    if (!isValidBase(configured)) return error.InvalidAurUrl;
+    if (!isValidList(configured)) return error.InvalidAurUrl;
     return std.mem.trim(u8, configured, " \t\r\n");
 }
 
-/// Returns child arguments with `--aur-url` appended if not already present.
+/// Returns child arguments with `--aur-urls` appended if not already present.
 pub fn argumentsWithEffectiveBase(
     context: *runtime.RuntimeContext,
     invocation: *const parser.Invocation,
@@ -61,15 +61,22 @@ pub fn argumentsWithEffectiveBase(
     return arguments;
 }
 
-/// Resolves the effective AUR base URL for an invocation.
+/// Resolves the effective ordered AUR base URLs for an invocation.
 pub fn resolveFor(context: *runtime.RuntimeContext, invocation: *const parser.Invocation) ![]const u8 {
     return resolve(context, overrideValue(invocation));
+}
+
+/// The literal pipe is a list delimiter, never part of a URL.
+pub fn isValidList(value: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, value, '|');
+    while (parts.next()) |part| if (!isValidBase(part)) return false;
+    return true;
 }
 
 /// Validates that `value` is an HTTP(S) URL without query, fragment, or userinfo.
 pub fn isValidBase(value: []const u8) bool {
     const trimmed = std.mem.trim(u8, value, " \t\r\n");
-    if (trimmed.len == 0 or std.mem.indexOfScalar(u8, trimmed, '\\') != null) return false;
+    if (trimmed.len == 0 or std.mem.indexOfScalar(u8, trimmed, '\\') != null or std.mem.indexOfScalar(u8, trimmed, '|') != null) return false;
     for (trimmed) |character| if (std.ascii.isWhitespace(character) or std.ascii.isControl(character)) return false;
 
     const uri = std.Uri.parse(trimmed) catch return false;

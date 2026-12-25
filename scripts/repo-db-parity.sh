@@ -141,7 +141,7 @@ shelly_rm() { run "$STOCK_B" "shelly_$1" "$SHELLY" repo-db remove "${@:2}"; }
 
 echo "== environment =="
 "$STOCK_ADD" --version
-"$SHELLY" --version 2>/dev/null | head -1 || true
+"$SHELLY" version 2>/dev/null | head -1 || true
 
 rm -rf "$WORK"
 mkdir -p "$WORK/logs" "$WORK/pkgs"

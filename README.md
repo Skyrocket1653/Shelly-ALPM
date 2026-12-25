@@ -82,26 +82,26 @@ paru -Rns shelly
 
 ## AUR package availability
 
-`shelly install aur` (`shelly -Ia`) requires the requested package and any AUR
+`shelly aur install` requires the requested package and any AUR
 build dependencies to be listed by the configured AUR service. Cached checkouts
 and surviving Git repositories do not authorize building a removed package.
 This also applies to `--version` installs. If availability cannot be verified
 because the service is unreachable, retry once the connection is restored.
 
 When an unavailable AUR package has an exact match in a configured repository,
-Shelly suggests `shelly -Is <package>`. Explicit local builds with
-`shelly build /path/to/PKGBUILD` and removal of installed packages remain
+Shelly suggests `shelly repo install <package>`. Explicit local builds with
+`shelly alpm build /path/to/PKGBUILD` and removal of installed packages remain
 available without an AUR availability check.
 
 To build an AUR package in a fresh native build root before installing it:
 
 ```bash
-shelly -Ia --isolated <package>
+shelly aur install --isolated <package>
 ```
 
 Repository build dependencies stay in the guest; the exported package and its
 runtime dependencies are installed on the host. This also supports `--needed`
-and `--version`. As with `shelly build --isolated`, AUR-only build dependencies
+and `--version`. As with `shelly alpm build --isolated`, AUR-only build dependencies
 and package signing are not yet supported. `--isolated` cannot be combined with
 `--chroot` or dependency-only installation. See [isolated builds](https://seafoam-labs.org/shelly-alpm/docs/build/#isolated-container-builds--i---isolated)
 for requirements and limitations.
@@ -158,38 +158,38 @@ continue to receive the complete diff.
 
 ## AppImage checks during combined upgrades
 
-To skip AppImage update checks and upgrades during `shelly upgrade all`:
+To skip AppImage update checks and upgrades during `shelly all update run`:
 
 ```bash
 shelly config set DisableAppImageUpdateCheck true
 ```
 
 This also applies to combined-upgrade aliases, including bare `shelly` and
-`shelly -U`. The setting defaults to `false`; restore AppImage checks with
+`shelly all update run`. The setting defaults to `false`; restore AppImage checks with
 `shelly config set DisableAppImageUpdateCheck false`. Explicit
-`shelly upgrade appimage` and `shelly list-updates` checks remain available.
-The one-time `shelly upgrade all --no-appimage` flag also skips AppImages.
+`shelly appimage update run` and `shelly list-updates` checks remain available.
+The one-time `shelly all update run --no-appimage` flag also skips AppImages.
 
 ## Flatpak checks during combined upgrades
 
-To skip Flatpak update checks and upgrades during `shelly upgrade all`:
+To skip Flatpak update checks and upgrades during `shelly all update run`:
 
 ```bash
 shelly config set DisableFlatpakUpdateCheck true
 ```
 
 This also applies to combined-upgrade aliases, including bare `shelly` and
-`shelly -U`. The setting defaults to `false`; restore Flatpak checks with
+`shelly all update run`. The setting defaults to `false`; restore Flatpak checks with
 `shelly config set DisableFlatpakUpdateCheck false`. Explicit
-`shelly upgrade flatpak` and `shelly list-updates` checks remain available.
-The one-time `shelly upgrade all --no-flatpak` flag also skips Flatpak.
+`shelly flatpak update run` and `shelly list-updates` checks remain available.
+The one-time `shelly all update run --no-flatpak` flag also skips Flatpak.
 This preference can be used together with `DisableAppImageUpdateCheck`.
 
 Flatpak removal accepts mutually exclusive `--user` and `--system` flags; omitting both keeps automatic installation lookup.
 
 ## Upgrade cache cleaning
 
-To skip the package-cache cleanup prompt and deletion during `shelly upgrade all`:
+To skip the package-cache cleanup prompt and deletion during `shelly all update run`:
 
 ```bash
 shelly config set DisableCacheClean true
@@ -198,16 +198,16 @@ shelly config set DisableCacheClean true
 This also applies to upgrade-all aliases and takes precedence over
 `AutoConfirmCacheClean`. The setting defaults to `false`; restore the existing
 cleanup behavior with `shelly config set DisableCacheClean false`.
-Standalone `shelly upgrade standard` keeps its existing cleanup behavior.
-You can still clean the cache manually with `shelly purify standard --cache`.
+Standalone `shelly repo update run` keeps its existing cleanup behavior.
+You can still clean the cache manually with `shelly alpm clean --cache`.
 
 Add `--aur-cache` to also delete **everything inside** the invoking user's
 `$XDG_CACHE_HOME/Shelly` cache
 (default: `~/.cache/Shelly`):
 
 ```bash
-shelly purify standard --cache --aur-cache --dry-run
-shelly purify standard --cache --aur-cache
+shelly alpm clean --cache --aur-cache --dry-run
+shelly alpm clean --cache --aur-cache
 ```
 
 The command previews each cache entry and asks for confirmation before deleting
@@ -223,7 +223,7 @@ root uses root's cache and creates root-owned entries. Absolute `XDG_CACHE_HOME`
 overrides are preserved. Failed user delegation never retries cache writes as root.
 
 Existing ownership damage is not repaired automatically. Use
-`shelly utility --fix-permissions` from your regular user session to repair Shelly's
+`shelly utils repair permissions` from your regular user session to repair Shelly's
 directories. This does not repair ownership of the parent `~/.cache` directory.
 
 `--aur-cache` can also be used without `--cache`; standard purify still checks
@@ -329,29 +329,35 @@ CLI provides the same core functionality as the UI but in a scriptable, terminal
 
 Full documentation can be viewed on the [Shelly CLI Reference](https://seafoam-labs.org/shelly-alpm/docs/cli-reference/) page.
 
-Standard searches show available repository packages by default, with ranked
-matches for a query or a paginated listing when no query is supplied:
+Clam requires an explicit command path. Running Shelly with no arguments
+shows help; a bare package name is an error with help, never an installation.
+Use -h, --help or -? on any command, or shelly help alpm build.
+Help exits successfully without running the command; malformed arguments report
+errors to stderr with command-specific usage and exit status 2.
+The utilities group is named utils; util remains a compatibility alias.
+Use the command's own help to discover which flags it supports. Operation
+flags such as --no-confirm, --aur-urls, --config and --json belong to the
+applicable leaf command, not the root or intermediate command groups.
 
-```bash
-shelly search standard firefox
-shelly -Ss firefox
-shelly search standard
-shelly -Ss
-```
+    shelly repo install minecraft --no-confirm
+    shelly repo search minecraft
+    shelly repo info minecraft
+    shelly alpm query search minecraft
+    shelly aur search minecraft --json
+    shelly repo install --help
 
-Use `--detail`, `--info`, or `-d` to show metadata for one exact package name
-(for example, `shelly -Ss --detail firefox`). Use `--installed` to search
-installed ALPM packages or `--local` for Shelly-managed binary packages.
-`--explicit` and `--depends` select installed packages when no source is given.
-`--available` remains supported as an explicit repository source selector.
+The local ALPM database is selected by the alpm query commands, and exact
+repository metadata is selected by repo info. Use `shelly version` for the
+version or `shelly version --json` for machine-readable capabilities. Only
+`--help`, `-h` and `-?` are inherited; JSON is selected on supporting commands.
 
 Use `--needed` with standard installs to skip same-version reinstalls while still
 installing missing packages and allowing upgrades. The flag works before or after
 package names, and `-n` remains the separate no-confirm option:
 
 ```bash
-shelly -Is zed --needed
-shelly -Is --needed zed git -n
+shelly repo install zed --needed
+shelly repo install --needed zed git -n
 ```
 
 This also applies to local Arch package archives. URL archives are downloaded
@@ -362,8 +368,8 @@ For AUR installs, `--needed` skips building and reinstalling packages with the
 same installed version, including individual members of split packages:
 
 ```bash
-shelly -Ia --needed yay
-shelly install aur yay --needed -n
+shelly aur install --needed yay
+shelly aur install yay --needed -n
 ```
 
 Shelly fetches and reviews the PKGBUILD before checking its generated package
@@ -376,7 +382,7 @@ Build a PKGBUILD and install the resulting packages in one command, including
 any missing build dependencies:
 
 ```bash
-shelly build -s -l
+shelly alpm build -s -l
 ```
 
 This mirrors `makepkg -si`. Administrator credentials are requested once, up
@@ -385,27 +391,27 @@ coordinator installs the built archives after the build completes. Like
 `makepkg -i`, the install transaction adds only the built archives, so
 combine it with `--sync-deps` when the package's dependencies may be missing.
 
-Choose package compression with `shelly build --compression-level 3` (also
+Choose package compression with `shelly alpm build --compression-level 3` (also
 supported with `--isolated`). Presets 1–5 range from conservative resource use
 to maximum compression effort. Set `package.compression_level` in
 `shellybuild.conf` for a persistent preference; omission preserves library
 defaults. See the [preset mappings and tradeoffs](docs/shellybuild.conf.md#package-compression).
 
 Versioned JSON contracts for unattended package-building services are
-available. Probe an installed binary with `shelly --version --json` before
+available. Probe an installed binary with `shelly version --json` before
 scheduling a build.
 
 Generate makepkg-compatible SRCINFO from a reviewed PKGBUILD without running
 its build lifecycle:
 
 ```bash
-shelly build --makesrcinfo --reviewed PKGBUILD > .SRCINFO
+shelly alpm build --makesrcinfo --reviewed PKGBUILD > .SRCINFO
 ```
 
 Update source checksums and the adjacent `.SRCINFO` together:
 
 ```bash
-shelly build PKGBUILD --updpkgsums --reviewed
+shelly alpm build PKGBUILD --updpkgsums --reviewed
 ```
 
 The path defaults to `./PKGBUILD`. Shelly downloads missing sources, preserves
@@ -439,8 +445,8 @@ Downgrades accept more than one installed package so a package and its
 dependencies can move to older versions together in a single transaction:
 
 ```bash
-shelly downgrade --list-options linux mesa
-shelly downgrade --oldest linux mesa
+shelly alpm downgrade --list-options linux mesa
+shelly alpm downgrade --oldest linux mesa
 ```
 
 `--oldest` selects the oldest candidate for every package, `--no-confirm`

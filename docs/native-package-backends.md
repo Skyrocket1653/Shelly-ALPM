@@ -60,14 +60,14 @@ Standard and combined upgrades skip the news subprocess and feed fetch, and
 news commands are omitted from help, generated manuals, and shell completions.
 Explicit `shelly news`, `shelly news standard`, and `-N` invocations report that
 news is unavailable, without fetching the feed or accessing its cache. Use
-`shelly search standard news` to search for a package named `news`.
+`shelly repo search news` to search for a package named `news`.
 The `pacman` profile retains Arch news, including when built with
 `-Dlibalpm=false`. Runtime backend selection and `--config` do not change this
 build-time policy.
 
 Pacfile, cache-cleanup, and archive-cache fallback options use the same profile.
 Explicit caller options and configuration still override those defaults.
-`shelly --config /path/to/config utility --repair-db` resolves `DBPath` from that
+`shelly utils repair db --config /path/to/config` resolves `DBPath` from that
 configuration before removing a stale lock. Configuration is parsed without
 opening the package database; an unreadable explicit configuration fails before
 any lock is touched. The command also removes a stale `db.lck` from the invoking
@@ -89,8 +89,8 @@ Select another native package configuration for an invocation with the global
 `--config` option, before or after the command:
 
 ```sh
-shelly --config /etc/shelly.conf search standard --repos
-shelly search standard --config=/etc/shelly.conf firefox
+shelly repo config list --config /etc/shelly.conf
+shelly repo search --config=/etc/shelly.conf firefox
 ```
 
 The selected path is made absolute before dispatch and retained across elevation,
@@ -232,7 +232,7 @@ news support. Pacman is an optional dependency for package-owner lookup.
 `packaging/arch/shelly-git/PKGBUILD` is the corresponding development recipe.
 
 ```sh
-shelly build ./packaging/arch/PKGBUILD
+shelly alpm build ./packaging/arch/PKGBUILD
 ```
 
 `packaging/devario/PKGBUILD` builds the release tag matching `pkgver` (currently
@@ -252,7 +252,7 @@ Arch news enabled. A release tag must contain the news change before it can
 pass this check.
 
 ```sh
-shelly build ./packaging/devario/PKGBUILD
+shelly alpm build ./packaging/devario/PKGBUILD
 ```
 
 Use `--config` for runtime configuration overrides; the former downstream

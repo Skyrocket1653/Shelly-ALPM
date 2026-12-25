@@ -47,12 +47,10 @@ pub const RuntimeContext = struct {
     pub fn childArguments(self: *const RuntimeContext, arguments: []const []const u8) ![]const []const u8 {
         var result: std.ArrayList([]const u8) = .empty;
         errdefer result.deinit(self.allocator);
-        if (self.config_path) |path| try result.appendSlice(self.allocator, &.{ "--config", path });
         var index: usize = 0;
         while (index < arguments.len) : (index += 1) {
             const argument = arguments[index];
             if (std.mem.eql(u8, argument, "--")) {
-                try result.appendSlice(self.allocator, arguments[index..]);
                 break;
             }
             if (self.config_path != null) {
@@ -64,6 +62,9 @@ pub const RuntimeContext = struct {
             }
             try result.append(self.allocator, argument);
         }
+        // Preserve the leaf-local option position across elevation, before --.
+        if (self.config_path) |path| try result.appendSlice(self.allocator, &.{ "--config", path });
+        try result.appendSlice(self.allocator, arguments[index..]);
         return result.toOwnedSlice(self.allocator);
     }
 
@@ -133,8 +134,8 @@ test "config selection reaches dispatch and reconstructed children without leaki
                 try t.expectEqualStrings(expected, context.config_path.?);
                 const args = try context.childArguments(&.{ "install", "standard", "--config=old", "--", "--config=package" });
                 defer context.allocator.free(args);
-                try t.expectEqualStrings("--config", args[0]);
-                try t.expectEqualStrings(expected, args[1]);
+                try t.expectEqualStrings("--config", args[2]);
+                try t.expectEqualStrings(expected, args[3]);
                 try t.expectEqualStrings("--", args[4]);
                 try t.expectEqualStrings("--config=package", args[5]);
             } else try t.expect(context.config_path == null);
@@ -149,7 +150,7 @@ test "config selection reaches dispatch and reconstructed children without leaki
         .stderr = &output.writer,
         .dispatcher = .{ .user_data = &capture, .call = Capture.dispatch },
     };
-    try t.expectEqual(@as(u8, 0), try app.run(&context, &.{ "--config", path, "-Ss", "test" }));
+    try t.expectEqual(@as(u8, 0), try app.run(&context, &.{ "repo", "search", "test", "--config", path }));
     try t.expect(context.config_path == null);
     capture.expected = null;
     try t.expectEqual(@as(u8, 0), try app.run(&context, &.{ "search", "standard", "test" }));

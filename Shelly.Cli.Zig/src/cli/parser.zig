@@ -26,7 +26,6 @@ pub const Invocation = struct {
 pub const Failure = struct {
     message: []const u8,
     help_command: *const spec.Command,
-    leading_help_newline: bool = false,
 };
 
 pub const Outcome = union(enum) {
@@ -76,7 +75,14 @@ pub fn parse(
 
             var value = split.value;
             if (std.mem.eql(u8, option.type, "void")) {
-                if (value != null) return unrecognized(allocator, command, token, true);
+                if (value != null) {
+                    if (manifest.source_first)
+                        return .{ .failure = .{
+                            .message = try std.fmt.allocPrint(allocator, "Option '{f}' does not take a value.", .{diagnostics.safe(option.name)}),
+                            .help_command = command,
+                        } };
+                    return unrecognized(allocator, command, token, true);
+                }
             } else if (std.mem.eql(u8, option.type, "bool")) {
                 if (value == null and index + 1 < arguments.len and isBoolean(arguments[index + 1])) {
                     index += 1;
@@ -90,7 +96,10 @@ pub fn parse(
                     const optional_value = option.minimumArity == 0;
                     const next_is_option = index + 1 < arguments.len and
                         isOptionToken(arguments[index + 1]);
-                    if (!optional_value and index + 1 >= arguments.len)
+                    const missing_value = index + 1 >= arguments.len or
+                        (manifest.source_first and next_is_option and
+                            (std.mem.eql(u8, option.type, "string") or !validTypedValue(option.type, arguments[index + 1])));
+                    if (!optional_value and missing_value)
                         return .{ .failure = .{
                             .message = try std.fmt.allocPrint(
                                 allocator,
@@ -107,24 +116,54 @@ pub fn parse(
                 if (value) |provided| {
                     if (!validTypedValue(option.type, provided))
                         return invalidValue(allocator, command, option, provided);
-                    if (!inChoices(option.choices, provided))
+                    const separator: ?u8 = if (std.mem.eql(u8, option.name, "--backends")) ',' else if (isAurUrls(option.name)) '|' else null;
+                    if (separator) |sep| {
+                        var values = std.mem.splitScalar(u8, provided, sep);
+                        while (values.next()) |part| {
+                            const trimmed = std.mem.trim(u8, part, " \t\r\n");
+                            if (trimmed.len == 0 or !inChoices(option.choices, trimmed))
+                                return invalidValue(allocator, command, option, provided);
+                        }
+                    } else if (!inChoices(option.choices, provided))
                         return invalidValue(allocator, command, option, provided);
                 }
             }
 
-            if (std.mem.eql(u8, option.name, "--help")) help_requested = true;
+            if (std.mem.eql(u8, option.name, "--help")) {
+                if (manifest.source_first) return .{ .help = command };
+                help_requested = true;
+            }
             if (option.builtIn and std.mem.eql(u8, option.name, "--version"))
                 version_requested = true;
             applyGlobal(&globals, option.name, value);
-            try parsed_options.append(allocator, .{ .name = option.name, .value = value });
+            // Accumulate ordered list options in their canonical representation.
+            const separator: ?[]const u8 = if (isAurUrls(option.name)) "|" else if (std.mem.eql(u8, option.name, "--backends")) "," else null;
+            if (separator) |sep| {
+                for (parsed_options.items) |*existing| {
+                    if (!std.mem.eql(u8, existing.name, option.name)) continue;
+                    existing.value = try std.mem.join(allocator, sep, &.{ existing.value.?, value.? });
+                    break;
+                } else try parsed_options.append(allocator, .{ .name = option.name, .value = value });
+            } else try parsed_options.append(allocator, .{ .name = option.name, .value = value });
             continue;
         }
 
-        if (positionals.items.len == 0) {
+        if (positionals.items.len == 0 and (!manifest.source_first or !positional_only)) {
             if (manifest.findChild(command, token)) |child| {
+                if (manifest.source_first) {
+                    for (parsed_options.items) |parsed_option| {
+                        if (manifest.findOption(command, parsed_option.name)) |option| {
+                            if (!option.recursive) return unrecognized(allocator, command, parsed_option.name, true);
+                        }
+                    }
+                }
+                if (manifest.source_first and std.mem.eql(u8, child.name, "help") and !child.hasAction)
+                    return parseHelpPath(allocator, manifest, command, child, arguments[index + 1 ..]);
                 command = child;
                 continue;
             }
+            if (manifest.source_first and command.isBranch)
+                return unrecognizedCommand(allocator, command, token);
             // Root actions with a catalog-defined default backend may accept
             // that backend's positionals without spelling the backend name.
             // Explicit child names still win above, so both `downgrade pkg`
@@ -139,7 +178,6 @@ pub fn parse(
 
     if (help_requested) return .{ .help = command };
     if (version_requested) return .{ .version = globals };
-
     if (command.isBranch and positionals.items.len == 0) {
         if (manifest.findDefaultChild(command)) |default_child| command = default_child;
     }
@@ -163,6 +201,10 @@ pub fn parse(
         } };
     }
 
+    if (manifest.source_first and command.isBranch) {
+        if (positionals.items.len > 0) return unrecognized(allocator, command, positionals.items[0], false);
+        return .{ .help = command };
+    }
     if (command == manifest.root() and positionals.items.len == 0) {
         command = manifest.findByPath("shelly upgrade all") orelse return error.InvalidCatalog;
     } else if (command.isBranch and positionals.items.len > 0 and command != manifest.root()) {
@@ -183,6 +225,40 @@ pub fn parse(
         .positionals = try positionals.toOwnedSlice(allocator),
         .options = try parsed_options.toOwnedSlice(allocator),
         .globals = globals,
+    } };
+}
+
+fn parseHelpPath(
+    allocator: std.mem.Allocator,
+    manifest: *const spec.Manifest,
+    parent: *const spec.Command,
+    help_command: *const spec.Command,
+    arguments: []const []const u8,
+) !Outcome {
+    var target = parent;
+    var positional_only = false;
+    for (arguments) |token| {
+        if (!positional_only and std.mem.eql(u8, token, "--")) {
+            positional_only = true;
+            continue;
+        }
+        if (!positional_only and isOptionToken(token)) {
+            const option = manifest.findOption(help_command, token) orelse
+                return unrecognized(allocator, help_command, token, true);
+            if (std.mem.eql(u8, option.name, "--help"))
+                return .{ .help = if (target == parent) help_command else target };
+            return unrecognized(allocator, help_command, token, true);
+        }
+        target = manifest.findChild(target, token) orelse
+            return unrecognizedCommand(allocator, target, token);
+    }
+    return .{ .help = target };
+}
+
+fn unrecognizedCommand(allocator: std.mem.Allocator, command: *const spec.Command, token: []const u8) !Outcome {
+    return .{ .failure = .{
+        .message = try std.fmt.allocPrint(allocator, "Unrecognized subcommand '{f}' for '{f}'.", .{ diagnostics.safe(token), diagnostics.safe(command.path) }),
+        .help_command = command,
     } };
 }
 
@@ -233,16 +309,15 @@ fn unrecognized(
     allocator: std.mem.Allocator,
     command: *const spec.Command,
     token: []const u8,
-    leading_help_newline: bool,
+    is_option: bool,
 ) !Outcome {
     return .{ .failure = .{
         .message = try std.fmt.allocPrint(
             allocator,
-            "Unrecognized command or argument '{f}'. See '{f} --help' for valid commands and options.",
-            .{ diagnostics.safe(token), diagnostics.safe(command.path) },
+            "Unexpected {s} '{f}' for '{f}'.",
+            .{ if (is_option) "option" else "argument", diagnostics.safe(token), diagnostics.safe(command.path) },
         ),
         .help_command = command,
-        .leading_help_newline = leading_help_newline,
     } };
 }
 
@@ -304,6 +379,24 @@ fn validTypedValue(value_type: []const u8, value: []const u8) bool {
     return true;
 }
 
+pub fn backendSelected(invocation: *const Invocation, backend: []const u8) bool {
+    for (invocation.options) |option| {
+        if (!std.mem.eql(u8, option.name, "--backends")) continue;
+        var parts = std.mem.splitScalar(u8, option.value orelse "", ',');
+        const native = std.mem.eql(u8, backend, "repo") or std.mem.eql(u8, backend, "aur") or std.mem.eql(u8, backend, "pkgbuild");
+        while (parts.next()) |raw| {
+            const value = std.mem.trim(u8, raw, " \t\r\n");
+            if (std.mem.eql(u8, value, backend) or (native and std.mem.eql(u8, value, "alpm"))) return true;
+        }
+        return false;
+    }
+    return true;
+}
+
+fn isAurUrls(name: []const u8) bool {
+    return std.mem.eql(u8, name, "--aur-url") or std.mem.eql(u8, name, "--aur-urls");
+}
+
 fn inChoices(choices: []const []const u8, value: []const u8) bool {
     if (choices.len == 0) return true;
     for (choices) |choice| {
@@ -346,11 +439,11 @@ test "verbose options are not accepted by commands" {
 
     const long = try parse(arena.allocator(), &manifest, &.{ "search", "standard", "firefox", "--verbose" });
     try std.testing.expect(long == .failure);
-    try std.testing.expectEqualStrings("Unrecognized command or argument '--verbose'. See 'shelly search standard --help' for valid commands and options.", long.failure.message);
+    try std.testing.expectEqualStrings("Unexpected option '--verbose' for 'shelly search standard'.", long.failure.message);
 
     const short = try parse(arena.allocator(), &manifest, &.{ "install", "flatpak", "demo-git", "-v" });
     try std.testing.expect(short == .failure);
-    try std.testing.expectEqualStrings("Unrecognized command or argument '-v'. See 'shelly install flatpak --help' for valid commands and options.", short.failure.message);
+    try std.testing.expectEqualStrings("Unexpected option '-v' for 'shelly install flatpak'.", short.failure.message);
 }
 
 test "removed commands are treated as root package queries" {
@@ -463,7 +556,7 @@ test "unknown old root paths fall back to search while known commands still vali
     const implicit_standard = try parse(arena.allocator(), &manifest, &.{ "install", "firefox" });
     try std.testing.expect(implicit_standard == .failure);
     try std.testing.expectEqualStrings(
-        "Unrecognized command or argument 'firefox'. See 'shelly install --help' for valid commands and options.",
+        "Unexpected argument 'firefox' for 'shelly install'.",
         implicit_standard.failure.message,
     );
 

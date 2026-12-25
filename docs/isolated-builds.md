@@ -1,9 +1,9 @@
 # Isolated package builds
 
-`shelly build --isolated` executes the native Shelly package builder in a
+`shelly alpm build --isolated` executes the native Shelly package builder in a
 fresh, operation-scoped Arch root through `systemd-nspawn`.
 
-`shelly install aur --isolated <package>` (or `shelly -Ia --isolated <package>`)
+`shelly aur install --isolated <package>`
 uses the same coordinator after the normal AUR availability check and PKGBUILD
 review. Each package base gets a fresh root. Repository build dependencies are
 provisioned in the guest, and the exported archives are installed through the
@@ -26,7 +26,7 @@ carried into the guest and applies to every selected split package. See the
 guest in the same way.
 
 The stable JSON schemas, capability probe, and exit behavior for unattended
-callers are available via `shelly --version --json` before scheduling a build.
+callers are available via `shelly version --json` before scheduling a build.
 [Dependency plans](build-dependency-plans.md) expose the complete pinned environment
 through `build --resolve-dependencies --isolated --json` and let a later build
 verify it with `--dependency-plan`. Both `shelly.conf` and `pacman.conf` are supported.
@@ -192,7 +192,7 @@ Current limitations are deliberately fail-closed:
 
 `--install` installs the exported archives after export, in the root
 coordinator, through the ordinary host install flow: same transaction rules and
-confirmation behavior as `shelly install standard <package>`. The guest never
+confirmation behavior as `shelly repo install <package>`. The guest never
 installs into the host and the flag is stripped from the guest arguments.
 
 The nspawn backend invokes Shelly's native builder. It does not invoke or
@@ -224,7 +224,7 @@ development binary run from `Shelly.Cli.Zig/zig-out/bin`, build this repository
 with an explicit recipe path:
 
 ```sh
-./shelly build --isolated --sync-deps ../../../PKGBUILD
+./shelly alpm build --isolated --sync-deps ../../../PKGBUILD
 ```
 
 Copying only `PKGBUILD` into the binary directory is not sufficient: every

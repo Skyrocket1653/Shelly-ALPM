@@ -70,7 +70,7 @@ zig_common=(
     "${build_root}/backend/lib/libshelly-flatpak-backend.so.1"
 
 "${build_root}/cli/bin/shelly" --help >/dev/null
-"${build_root}/cli/bin/shelly" --version >/dev/null
+"${build_root}/cli/bin/shelly" version >/dev/null
 "${build_root}/cli/bin/shelly" utility --completions bash >/dev/null
 
 echo "Flatpak separation build and core-only smoke tests passed."

@@ -762,9 +762,9 @@ Run a core-only smoke test in an environment without Flatpak:
 
 ```text
 shelly --help
-shelly --version
-shelly list standard
-shelly search standard <query>
+shelly version
+shelly alpm query list
+shelly repo search <query>
 shelly completion ...
 ```
 

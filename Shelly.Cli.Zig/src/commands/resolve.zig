@@ -113,13 +113,7 @@ pub fn dispatch(
                 try unresolved.append(allocator, result.requested_name);
         if (unresolved.items.len > 0) {
             const configured_base = try aur_url.resolveFor(context, invocation);
-            const base_url = try PackageManager.aur.endpoints.normalizeBase(allocator, configured_base);
-            const rpc_url = try PackageManager.aur.endpoints.rpcUrl(allocator, base_url);
-            var client = try PackageManager.aur.rpc.Client.init(
-                context.allocator,
-                context.io,
-                rpc_url,
-            );
+            var client = try PackageManager.aur.rpc.Client.initBases(context.allocator, context.io, configured_base);
             defer client.deinit();
             var response = try client.getInfo(unresolved.items);
             defer response.deinit(context.allocator);
@@ -136,7 +130,7 @@ pub fn dispatch(
                     result.version = try allocator.dupe(u8, package.version);
                     result.source_url = try PackageManager.aur.endpoints.gitRemoteUrl(
                         allocator,
-                        base_url,
+                        package.aur_base orelse return error.AurRpcLookupFailed,
                         package.package_base,
                     );
                 } else if (response.error_message) |message| {

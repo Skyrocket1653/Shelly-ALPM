@@ -53,13 +53,13 @@ pub fn dispatch(
 
 pub fn showUnread(context: *runtime.RuntimeContext) !u8 {
     if (!features.arch_news_enabled) return 0;
-    if (try elevation.runAsInvokingUser(context, &.{ "news", "standard" })) |code| return code;
+    if (try elevation.runAsInvokingUser(context, &.{"news"})) |code| return code;
     return execute(context, .{}, Real{});
 }
 
 const UpgradeNewsRunner = struct {
     fn runAsInvokingUser(_: @This(), context: *runtime.RuntimeContext) !?u8 {
-        return elevation.runAsInvokingUser(context, &.{ "news", "standard" });
+        return elevation.runAsInvokingUser(context, &.{"news"});
     }
 
     fn showUnread(_: @This(), context: *runtime.RuntimeContext) !u8 {
@@ -167,8 +167,8 @@ fn fetchFeed(
         .redirect_behavior = .init(10),
     });
     defer request.deinit();
-    request.accept_encoding[@intFromEnum(std.http.ContentEncoding.gzip)] = false;
-    request.accept_encoding[@intFromEnum(std.http.ContentEncoding.deflate)] = false;
+    request.accept_encoding[@backingInt(std.http.ContentEncoding.gzip)] = false;
+    request.accept_encoding[@backingInt(std.http.ContentEncoding.deflate)] = false;
     try request.sendBodiless();
 
     var redirect_buffer: [8 * 1024]u8 = undefined;
