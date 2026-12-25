@@ -30,6 +30,8 @@ pub fn dispatch(
 ) !u8 {
     if (try config.dispatch(context, invocation)) |exit_code| return exit_code;
     if (try utility.dispatchManifestOutput(context, invocation)) |exit_code| return exit_code;
+    if (try @import("system.zig").dispatch(context, invocation)) |exit_code| return exit_code;
+    if (try @import("local_pkgbuild.zig").dispatch(context, invocation)) |exit_code| return exit_code;
     try native_backend.apply(context);
     if (try search_install.dispatch(context, invocation)) |exit_code| return exit_code;
     if (try upgrade.dispatch(context, invocation)) |exit_code| return exit_code;

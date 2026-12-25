@@ -25,6 +25,14 @@ fn flag(comptime name: []const u8) []const parser.ParsedOption {
     return &.{.{ .name = name, .value = "true" }};
 }
 
+// These options belong to the native local builder; do not forward them to AUR.
+const local_build_overrides = [_]spec.Option{
+    types.flag("--prefer-repo-deps", &.{}, "Prefer repository dependencies for local PKGBUILD builds"),
+    .{ .name = "--compression-level", .type = "string", .minimumArity = 1, .choices = &.{ "1", "2", "3", "4", "5" }, .description = "Select archive compression preset for local PKGBUILD builds" },
+};
+
+const backend_selection: spec.Option = .{ .name = "--backends", .type = "string", .minimumArity = 1, .choices = &.{ "alpm", "repo", "aur", "pkgbuild", "flatpak", "appimage" }, .description = "Select sources (repeat or separate with commas; alpm selects repo, aur and pkgbuild)" };
+
 const routes = [_]Route{
     .{ .path = "alpm build", .operation = "build build", .description = "Build an installable package from a PKGBUILD.", .scoped = &.{ "--no-confirm", "--json", "--ui-mode", "--config", "--aur-url" } },
     .{ .path = "alpm uninstall", .operation = "remove standard", .arguments = packages, .scoped = &.{ "--no-confirm", "--ui-mode", "--config" } },
@@ -157,8 +165,21 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
             std.mem.endsWith(u8, route.path, " info") or
             std.mem.endsWith(u8, route.path, " update list"))
         {
-            try options.append(allocator, types.flag("--long", &.{}, "Display complete metadata as indented JSON"));
-            try options.append(allocator, types.flag("--raw", &.{}, "Emit raw JSON metadata values without table formatting"));
+            try options.append(allocator, types.flag("--long", &.{}, "Emit complete metadata as JSON"));
+            try options.append(allocator, types.flag("--raw", &.{}, "Emit metadata as JSON without table formatting"));
+        }
+        if (eql(route.path, "all update list") or eql(route.path, "all update run")) {
+            try options.append(allocator, backend_selection);
+            try options.append(allocator, types.flag("--no-pkgbuild", &.{}, "Skip local PKGBUILD updates"));
+        }
+        if (eql(route.path, "all update run")) {
+            try options.appendSlice(allocator, &local_build_overrides);
+            try options.append(allocator, types.flag("--check", &.{}, "Run check() for AUR and local PKGBUILD builds"));
+            try options.append(allocator, types.flag("--sign", &.{}, "Sign AUR and local PKGBUILD packages"));
+            try options.append(allocator, types.flag("--nosign", &.{}, "Do not sign AUR and local PKGBUILD packages"));
+            try options.append(allocator, types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed; does not approve AUR reviews"));
+            try options.append(allocator, types.flag("--rebuild-untracked", &.{}, "Rebuild local recipes without a verified install baseline"));
+            try options.append(allocator, types.flag("--no-check", &.{}, "Skip check() for AUR and local PKGBUILD builds"));
         }
         item.options = try scopedOptions(allocator, legacy, options.items, route.scoped);
         try add(allocator, &commands, route.path, item);
@@ -182,6 +203,92 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
             try add(allocator, &commands, command.path["shelly ".len..], item);
         }
     }
+    const manifest_options = comptime [_]spec.Option{
+        types.stringOption("--manifest", &.{}, "Path to the declarative TOML manifest", false),
+    };
+    const status_options = comptime manifest_options ++ [_]spec.Option{
+        types.flag("--no-prune", &.{}, "Do not plan removal of undeclared packages"),
+        backend_selection,
+    };
+    const build_overrides = comptime [_]spec.Option{
+        types.flag("--check", &.{}, "Run check() for AUR and local PKGBUILD builds"),
+        types.flag("--sign", &.{}, "Sign AUR and local PKGBUILD packages"),
+        types.flag("--nosign", &.{}, "Do not sign AUR and local PKGBUILD packages"),
+    };
+    const rebuild_options = comptime status_options ++ build_overrides ++ local_build_overrides ++ [_]spec.Option{
+        types.flag("--dry-run", &.{}, "Show the reconciliation plan without changes"),
+        types.flag("--no-check", &.{}, "Skip check() for AUR and local PKGBUILD builds"),
+        types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed; does not approve AUR reviews"),
+    };
+    const dec_update_options = comptime manifest_options ++ [_]spec.Option{
+        backend_selection,
+        types.flag("--no-devel", &.{}, "Skip moving Git revision update checks"),
+    };
+    const dec_update_run_options = comptime dec_update_options ++ build_overrides ++ local_build_overrides ++ [_]spec.Option{
+        types.flag("--no-check", &.{}, "Skip check() for AUR and local PKGBUILD builds"),
+        types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed; does not approve AUR reviews"),
+        types.flag("--rebuild-untracked", &.{}, "Rebuild local recipes without a verified install baseline"),
+    };
+    const declarative = comptime [_]struct {
+        path: []const u8,
+        description: []const u8,
+        options: []const spec.Option = &.{},
+        scoped: []const []const u8 = &.{},
+    }{
+        .{ .path = "dec rebuild", .description = "Reconcile installed packages with the declarative manifest.", .options = &rebuild_options, .scoped = &.{ "--no-confirm", "--json", "--config", "--aur-url" } },
+        .{ .path = "dec status", .description = "Preview changes required by the manifest without modifying the system.", .options = &status_options, .scoped = &.{ "--json", "--config", "--aur-url" } },
+        .{ .path = "dec update list", .description = "Preview updates for the manifest's managed package sources.", .options = &dec_update_options, .scoped = &.{ "--json", "--config", "--aur-url" } },
+        .{ .path = "dec update run", .description = "Update managed packages without pruning or installing missing declarations.", .options = &dec_update_run_options, .scoped = &.{ "--no-confirm", "--config", "--aur-url" } },
+        .{ .path = "dec export", .description = "Export installed package state as TOML to standard output.", .scoped = &.{"--config"} },
+        .{ .path = "dec config init", .description = "Initialize a new manifest from installed packages without overwriting an existing file.", .options = &manifest_options, .scoped = &.{"--config"} },
+        .{ .path = "dec config path", .description = "Show the selected manifest path.", .options = &manifest_options },
+        .{ .path = "dec config show", .description = "Display the selected manifest.", .options = &manifest_options },
+        .{ .path = "dec config validate", .description = "Validate the selected manifest without changing packages.", .options = &manifest_options },
+    };
+    for (declarative) |entry| {
+        try add(allocator, &commands, entry.path, .{
+            .path = entry.path,
+            .name = entry.path,
+            .parentPath = null,
+            .description = entry.description,
+            .hidden = false,
+            .isBranch = false,
+            .hasAction = true,
+            .aliases = &.{},
+            .arguments = &.{},
+            .options = try scopedOptions(allocator, legacy, entry.options, entry.scoped),
+        });
+    }
+
+    const local_commands = comptime [_]struct {
+        path: []const u8,
+        description: []const u8,
+        arguments: []const spec.Argument = &.{},
+        scoped: []const []const u8 = &.{},
+        options: []const spec.Option = &.{},
+    }{
+        .{ .path = "pkgbuild path add", .description = "Register a directory of local package recipes.", .arguments = &.{types.requiredArgument("directory", "Directory containing PKGBUILD directories")} },
+        .{ .path = "pkgbuild path remove", .description = "Unregister a recipe directory without removing packages.", .arguments = &.{types.requiredArgument("directory", "Registered directory")} },
+        .{ .path = "pkgbuild path list", .description = "List registered recipe directories.", .scoped = &.{"--json"} },
+        .{ .path = "pkgbuild list", .description = "List packages available from local recipes.", .scoped = &.{"--json"} },
+        .{ .path = "pkgbuild search", .description = "Search local recipes by package name.", .arguments = query, .scoped = &.{"--json"} },
+        .{ .path = "pkgbuild install", .description = "Build and install local packages.", .arguments = packages, .scoped = &.{ "--no-confirm", "--config", "--aur-url" }, .options = &(build_overrides ++ local_build_overrides ++ [_]spec.Option{ types.flag("--no-check", &.{}, "Skip the package check() function"), types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed") }) },
+        .{ .path = "pkgbuild update list", .description = "Check installed local recipes for updates.", .scoped = &.{ "--json", "--config" }, .options = &.{types.flag("--no-devel", &.{}, "Skip moving Git revision checks")} },
+        .{ .path = "pkgbuild update run", .description = "Build and install available local updates.", .scoped = &.{ "--no-confirm", "--config", "--aur-url" }, .options = &(build_overrides ++ local_build_overrides ++ [_]spec.Option{ types.flag("--no-check", &.{}, "Skip the package check() function"), types.flag("--no-devel", &.{}, "Skip moving Git revision checks"), types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed"), types.flag("--rebuild-untracked", &.{}, "Rebuild local recipes without a verified install baseline") }) },
+    };
+    for (local_commands) |entry| try add(allocator, &commands, entry.path, .{
+        .path = entry.path,
+        .name = entry.path,
+        .parentPath = null,
+        .description = entry.description,
+        .hidden = false,
+        .isBranch = false,
+        .hasAction = true,
+        .aliases = &.{},
+        .arguments = entry.arguments,
+        .options = try scopedOptions(allocator, legacy, entry.options, entry.scoped),
+    });
+
     // Every command group exposes the same built-in help action.
     const operation_count = commands.items.len;
     for (0..operation_count) |index| {
@@ -285,6 +392,7 @@ fn add(allocator: std.mem.Allocator, commands: *std.ArrayList(spec.Command), rel
 }
 
 fn branchDescription(path: []const u8, name: []const u8) ?[]const u8 {
+    if (eql(path, "shelly dec config")) return "Manage the declarative TOML manifest.";
     if (eql(path, "shelly repo config")) return "Manage configured package repositories.";
     const descriptions = .{
         .{ "alpm", "Manage locally installed ALPM packages and builds." },
@@ -293,6 +401,8 @@ fn branchDescription(path: []const u8, name: []const u8) ?[]const u8 {
         .{ "flatpak", "Manage Flatpak applications." },
         .{ "appimage", "Manage AppImage applications." },
         .{ "all", "Manage packages across supported sources." },
+        .{ "dec", "Manage packages declaratively." },
+        .{ "pkgbuild", "Manage local PKGBUILD collections." },
         .{ "config", "Manage Shelly configuration." },
         .{ "keyring", "Manage package and source signing keys." },
         .{ "repo-db", "Manage pacman repository databases." },
@@ -319,6 +429,7 @@ pub fn translate(allocator: std.mem.Allocator, legacy: *const spec.Manifest, inv
             !eql(option.value orelse "true", "false")) result.globals.json = true;
     }
     const relative = invocation.command.path["shelly ".len..];
+    if (std.mem.startsWith(u8, relative, "dec ") or std.mem.startsWith(u8, relative, "pkgbuild ")) return result;
     for (routes) |route| {
         if (!eql(relative, route.path)) continue;
         const path = try std.fmt.allocPrint(allocator, "shelly {s}", .{route.operation});
@@ -353,6 +464,10 @@ test "fork grammar resolves nested routes and injects action flags" {
     try std.testing.expect((try parser.parse(allocator, &manifest, &.{ "alpm", "ignore", "list", "--clear" })) == .failure);
     try std.testing.expect((try parser.parse(allocator, &manifest, &.{"firefox"})) == .failure);
     try std.testing.expect((try parser.parse(allocator, &manifest, &.{"-Syu"})) == .failure);
+    const declarative = try parser.parse(allocator, &manifest, &.{ "dec", "config", "validate", "--manifest", "./test.toml" });
+    try std.testing.expect(declarative == .dispatch);
+    try std.testing.expectEqualStrings("shelly dec config validate", declarative.dispatch.command.path);
+    try std.testing.expectEqualStrings("./test.toml", declarative.dispatch.options[0].value.?);
     try std.testing.expect((try parser.parse(allocator, &manifest, &.{})) == .help);
 }
 
@@ -433,6 +548,35 @@ test "fork grammar scopes modifiers in parsing, help and completions" {
     try std.testing.expect(std.mem.indexOf(u8, completions[search_line .. search_line + std.mem.indexOfScalar(u8, completions[search_line..], '\n').?], "--no-confirm") == null);
 }
 
+test "fork grammar declarative commands have distinct operation-specific modifiers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const legacy = try spec.Manifest.load(allocator);
+    const manifest = try load(allocator, &legacy);
+    try std.testing.expect((try parser.parse(allocator, &manifest, &.{"dec"})) == .help);
+    try std.testing.expect((try parser.parse(allocator, &manifest, &.{ "dec", "config" })) == .help);
+    const rebuild = try parser.parse(allocator, &manifest, &.{ "dec", "rebuild", "--no-confirm", "--backends", "alpm", "--manifest", "./manifest.toml" });
+    try std.testing.expect(rebuild == .dispatch);
+    try std.testing.expect(rebuild.dispatch.globals.no_confirm);
+    const translated = try translate(allocator, &legacy, rebuild.dispatch);
+    try std.testing.expectEqualStrings("shelly dec rebuild", translated.command.path);
+    try std.testing.expect(translated.globals.no_confirm);
+    try std.testing.expect((try parser.parse(allocator, &manifest, &.{ "dec", "status", "--json", "--no-prune" })) == .dispatch);
+    try std.testing.expect((try parser.parse(allocator, &manifest, &.{ "dec", "rebuild", "--dry-run" })) == .dispatch);
+    const rejected = [_][]const []const u8{
+        &.{ "system", "rebuild" },
+        &.{ "dec", "--no-confirm", "rebuild" },
+        &.{ "dec", "plan" },
+        &.{ "dec", "status", "--no-confirm" },
+        &.{ "dec", "status", "--dry-run" },
+        &.{ "dec", "config", "validate", "--json" },
+        &.{ "dec", "config", "show", "--backends", "alpm" },
+        &.{ "dec", "export", "--manifest", "./manifest.toml" },
+    };
+    for (rejected) |args| try std.testing.expect((try parser.parse(allocator, &manifest, args)) == .failure);
+}
+
 test "fork grammar help is available on every public command" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -479,4 +623,76 @@ test "fork grammar help is available on every public command" {
     const literal = try parser.parse(allocator, &manifest, &.{ "repo", "install", "--", "--help" });
     try std.testing.expect(literal == .dispatch);
     try std.testing.expectEqualStrings("--help", literal.dispatch.positionals[0]);
+}
+
+test "local PKGBUILD commands have command-scoped flags" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const legacy = try spec.Manifest.load(a);
+    const manifest = try load(a, &legacy);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{"pkgbuild"})) == .help);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "path", "add" })) == .failure);
+    const install = try parser.parse(a, &manifest, &.{ "pkgbuild", "install", "demo", "--no-confirm", "--no-check" });
+    try std.testing.expect(install == .dispatch and install.dispatch.globals.no_confirm);
+    const translated = try translate(a, &legacy, install.dispatch);
+    try std.testing.expectEqualStrings("shelly pkgbuild install", translated.command.path);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "list", "--no-confirm" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "update", "list", "--no-check" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "install", "demo", "--reviewed", "--check", "--nosign" })) == .dispatch);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "update", "run", "--reviewed" })) == .dispatch);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "install", "demo", "--prefer-repo-deps", "--compression-level", "3" })) == .dispatch);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "update", "run", "--compression-level", "6" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "all", "update", "run", "--prefer-repo-deps" })) == .dispatch);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "aur", "update", "run", "--prefer-repo-deps" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "update", "list", "--json" })) == .dispatch);
+}
+
+test "declarative update grammar separates plan and mutation flags" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const legacy = try spec.Manifest.load(a);
+    const manifest = try load(a, &legacy);
+    const list = try parser.parse(a, &manifest, &.{ "dec", "update", "list", "--json", "--backends", "alpm" });
+    try std.testing.expect(list == .dispatch and list.dispatch.globals.json);
+    const run = try parser.parse(a, &manifest, &.{ "dec", "update", "run", "--manifest", "./manifest.toml", "--no-confirm", "--rebuild-untracked" });
+    try std.testing.expect(run == .dispatch and run.dispatch.globals.no_confirm);
+    const translated = try translate(a, &legacy, run.dispatch);
+    try std.testing.expectEqualStrings("shelly dec update run", translated.command.path);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "dec", "update", "list", "--no-confirm" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "dec", "update", "run", "--no-prune" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "dec", "update", "run", "--reviewed", "--check", "--sign" })) == .dispatch);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "dec", "rebuild", "--reviewed", "--no-check", "--aur-urls", "https://example.org" })) == .dispatch);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "dec", "update", "list", "--reviewed" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "all", "update", "run", "--rebuild-untracked", "--no-check", "--nosign" })) == .dispatch);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "all", "update", "list", "--rebuild-untracked" })) == .failure);
+}
+
+test "ordered URL and backend lists accept mixed repeated options" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const legacy = try spec.Manifest.load(a);
+    const manifest = try load(a, &legacy);
+    const result = try parser.parse(a, &manifest, &.{ "dec", "update", "run", "--backends=aur,repo", "--backends", "flatpak", "--aur-urls=https://one.example|https://two.example", "--aur-urls", "https://three.example" });
+    try std.testing.expect(result == .dispatch);
+    try std.testing.expect(parser.backendSelected(&result.dispatch, "aur"));
+    try std.testing.expect(parser.backendSelected(&result.dispatch, "repo"));
+    try std.testing.expect(parser.backendSelected(&result.dispatch, "flatpak"));
+    try std.testing.expect(!parser.backendSelected(&result.dispatch, "pkgbuild"));
+    for (result.dispatch.options) |option| if (eql(option.name, "--aur-urls")) {
+        try std.testing.expectEqualStrings("https://one.example|https://two.example|https://three.example", option.value.?);
+    };
+    const alias = try parser.parse(a, &manifest, &.{ "all", "update", "list", "--backends=alpm" });
+    try std.testing.expect(alias == .dispatch);
+    try std.testing.expect(parser.backendSelected(&alias.dispatch, "pkgbuild"));
+    try std.testing.expect(!parser.backendSelected(&alias.dispatch, "flatpak"));
+    for ([_][]const []const u8{
+        &.{ "dec", "status", "--backend=aur" },
+        &.{ "dec", "status", "--backends=aur,unknown" },
+        &.{ "dec", "status", "--backends=aur," },
+        &.{ "aur", "search", "demo", "--aur-url=https://one.example" },
+        &.{ "aur", "search", "demo", "--aur-urls=https://one.example|" },
+    }) |args| try std.testing.expect((try parser.parse(a, &manifest, args)) == .failure);
 }

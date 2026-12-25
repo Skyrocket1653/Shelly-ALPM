@@ -32,6 +32,7 @@ pub fn build(b: *std.Build) void {
     });
     cli.addImport("diagnostics", diagnostics);
     cli.addImport("PackageManager", package_manager);
+    cli.addImport("toml", package_manager.import_table.get("toml").?);
     cli.addOptions("build_options", build_options);
 
     const executable_module = b.createModule(.{
@@ -68,7 +69,17 @@ pub fn build(b: *std.Build) void {
         },
     });
     test_cli.addOptions("build_options", build_options);
+    test_cli.addImport("toml", package_manager.import_table.get("toml").?);
     test_cli.addImport("Shelly_Rlpm", package_manager.import_table.get("Shelly_Rlpm").?);
+    const fork_tests = b.addTest(.{
+        .root_module = test_cli,
+        .filters = &.{
+            "fork grammar",           "manifest validation",                     "dependency protection",
+            "no arguments show help", "combined search shortcodes are rejected", "help and parser errors bypass dispatch",
+        },
+    });
+    b.step("fork-test", "Test the source-first CLI and declarative manifest safety")
+        .dependOn(&b.addRunArtifact(fork_tests).step);
     const output_tests = b.addTest(.{
         .root_module = test_cli,
         .filters = &.{ "single-pane", "UI operation reporter", "terminal width" },

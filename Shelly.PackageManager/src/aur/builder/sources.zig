@@ -146,6 +146,12 @@ pub fn prepareSources(self: *PackageBuilder, operation: *op_context.Operation) !
     };
     var extracted_files: ExtractedSourceFiles = .{ .sources = prepared };
     defer extracted_files.deinit(self.allocator);
+    const Revision = struct { url: []const u8, branch: []const u8, commit: []const u8 };
+    var revisions: std.ArrayList(Revision) = .empty;
+    defer {
+        for (revisions.items) |revision| self.allocator.free(revision.commit);
+        revisions.deinit(self.allocator);
+    }
     for (prepared) |*source| {
         try operation.checkCancelled();
         const materialized = try std.fs.path.join(
@@ -156,6 +162,21 @@ pub fn prepareSources(self: *PackageBuilder, operation: *op_context.Operation) !
         try rejectExistingDestination(self.io, materialized);
         if (source.source.kind == .git) {
             try materializeGitSource(self, operation, source.source, source.destination, materialized);
+            if (self.options.record_vcs and (source.source.reference == null or source.source.reference.?.kind == .branch)) {
+                const result = try runGitCapture(self, operation, &.{ "-C", materialized, "rev-parse", "HEAD" });
+                defer self.allocator.free(result.stdout);
+                if (result.exit_code != 0) return error.GitRevisionUnavailable;
+                const commit = std.mem.trim(u8, result.stdout, " \r\n\t");
+                if (commit.len != 40 and commit.len != 64) return error.GitRevisionUnavailable;
+                for (commit) |c| if (!std.ascii.isHex(c)) return error.GitRevisionUnavailable;
+                const owned = try self.allocator.dupe(u8, commit);
+                errdefer self.allocator.free(owned);
+                try revisions.append(self.allocator, .{
+                    .url = source.source.location,
+                    .branch = if (source.source.reference) |ref| ref.value else "",
+                    .commit = owned,
+                });
+            }
         } else {
             const no_extract = source_spec.containsString(
                 package_build.no_extract orelse &.{},
@@ -194,6 +215,15 @@ pub fn prepareSources(self: *PackageBuilder, operation: *op_context.Operation) !
         steps.reportUnwritableBuildDirectory(self, srcdir);
         return error.BuildDirectoryNotWritable;
     };
+    if (self.options.record_vcs) {
+        const path = try std.fs.path.join(self.allocator, &.{ self.options.start_directory, ".shelly-vcs.json" });
+        defer self.allocator.free(path);
+        const payload = try std.json.Stringify.valueAlloc(self.allocator, revisions.items, .{});
+        defer self.allocator.free(payload);
+        var file = try std.Io.Dir.cwd().createFile(self.io, path, .{ .exclusive = true });
+        defer file.close(self.io);
+        try file.writeStreamingAll(self.io, payload);
+    }
 }
 
 fn verifyGitSourceChecksums(
@@ -614,9 +644,9 @@ fn isLineStart(body: []const u8, position: usize) bool {
 const checksum_algorithms = std.meta.tags(checksums.ChecksumAlgorithm);
 /// Names whose array literals carry makepkg metadata rather than commands.
 const metadata_arrays: []const []const u8 = &.{
-    "pkgbase",    "pkgname",     "source",         "depends", "makedepends", "checkdepends",
-    "optdepends", "provides",    "conflicts",      "replaces", "groups",     "license",
-    "arch",       "backup",      "options",        "noextract", "validpgpkeys", "install",
+    "pkgbase",    "pkgname",  "source",    "depends",   "makedepends",  "checkdepends",
+    "optdepends", "provides", "conflicts", "replaces",  "groups",       "license",
+    "arch",       "backup",   "options",   "noextract", "validpgpkeys", "install",
     "changelog",
 };
 
