@@ -53,6 +53,8 @@ pub const variants = [_]types.Variant{.{
         hiddenStringOption("--package", "Builds only the selected split-package member; repeatable"),
         hiddenFlag("--skip-source-pgp-verification", "Skips source PGP verification for coordinator builds"),
         hiddenFlag("--no-overwrite", "Rejects an existing package artifact"),
+        hiddenStringOption("--local-source-cache", "Reuses downloaded sources from a local recipe cache"),
+        hiddenFlag("--record-vcs", "Record acquired moving Git revisions in the recipe directory"),
         hiddenFlag("--keep-workdirs", "Keeps src and pkg work directories after success"),
     },
     .arguments = &.{types.optionalArgument("pkgbuild", "File path of PKGBUILD. If left empty will look in executed directory for file named PKGBUILD.")},

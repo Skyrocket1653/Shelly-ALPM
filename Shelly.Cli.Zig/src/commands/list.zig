@@ -22,7 +22,7 @@ const flatpak_command_path = "shelly list flatpak";
 
 pub const Backend = enum { standard, appimage, aur, flatpak };
 
-const ListOptions = struct {
+pub const ListOptions = struct {
     show_hidden: bool = false,
     required_by: bool = false,
     optional_for: bool = false,
@@ -996,7 +996,7 @@ fn truncate(value: []const u8, maximum: usize) []const u8 {
     return format.truncate(value, maximum);
 }
 
-fn runReal(
+pub fn runReal(
     context: *runtime.RuntimeContext,
     backend: Backend,
     options: ListOptions,

@@ -455,6 +455,15 @@ prompts per package. `--ignore` adds every downgraded package to `IgnorePkg`.
 `--target` remains a single-package option and cannot be combined with
 multiple packages.
 
+### Declarative package management (Triton)
+
+Use shelly dec to manage a TOML package manifest. See the [declarative
+manifest reference](docs/system-manifest.md) for the schema and pruning rules.
+
+    shelly dec status --manifest ./manifest.toml
+    shelly dec rebuild --manifest ./manifest.toml --dry-run
+    shelly dec rebuild --manifest ./manifest.toml --no-confirm
+
 ### CLI Configuration
 
 Shelly-CLI uses a JSON configuration file to customize its behavior. On the first run, it automatically creates a
@@ -500,3 +509,34 @@ are documented in [docs/flatpak-backend-abi.md](docs/flatpak-backend-abi.md).
 ## License
 
 This project is licensed under the GPL-3.0 License – see the [LICENSE](LICENSE) file for details.
+
+### Ordered AUR services and source selection
+
+For commands accepting `--aur-urls`, supply one or several HTTP(S) AUR-compatible
+base URLs, in priority order. Repeat the flag or separate the URLs with a literal
+pipe (`|`); quote a pipe-separated argument in your shell. A percent-encoded
+`%7C` is part of the URL and is not a separator. For example:
+
+```sh
+shelly aur install demo --aur-urls=https://first.example --aur-urls=https://second.example
+shelly aur update list --aur-urls='https://first.example|https://second.example'
+```
+
+The same syntax is accepted by the persistent `AurUrl` configuration setting
+(pipe-separated string). The first service publishing an exact package name
+wins. Missing packages are looked up on later services; RPC/transport errors
+stop the lookup. Metadata and checkout origins are matched; incompatible split
+package bases from different services are rejected. There is no implicit
+official-AUR fallback when a list is supplied.
+
+Aggregate and declarative operations accept `--backends` with comma-separated
+values or repeated flags: `repo`, `aur`, `pkgbuild`, `flatpak`, `appimage`; `alpm`
+selects all three native package sources. For example:
+
+```sh
+shelly all update list --backends=aur,pkgbuild --backends=flatpak
+shelly dec update run --backends=repo,aur
+```
+
+A selected repository update is a full system upgrade. Local/AUR builds can
+still install necessary repository dependencies.
