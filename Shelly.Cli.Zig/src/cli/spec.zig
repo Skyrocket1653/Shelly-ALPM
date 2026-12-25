@@ -38,6 +38,7 @@ pub const Manifest = struct {
     commandCount: usize,
     leafCommandCount: usize,
     commands: []const Command,
+    source_first: bool = false,
 
     pub fn load(allocator: std.mem.Allocator) !Manifest {
         @setEvalBranchQuota(100_000);

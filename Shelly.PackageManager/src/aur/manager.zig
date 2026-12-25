@@ -212,7 +212,7 @@ pub fn collectVersionUpdates(
             // Match pacman, including versions with an empty epoch emitted by
             // older native builders, so equal versions do not trigger rebuilds.
             if (AlpmManager.compare_package_versions(remote_version, local_version) <= 0) break;
-            try updates.append(allocator, try models.Update.init(
+            var update = try models.Update.init(
                 allocator,
                 package.name,
                 local.version,
@@ -220,7 +220,10 @@ pub fn collectVersionUpdates(
                 package.url orelse "",
                 package.package_base,
                 package.description orelse "",
-            ));
+            );
+            errdefer update.deinit(allocator);
+            if (package.aur_base) |base| update.aur_base = try allocator.dupe(u8, base);
+            try updates.append(allocator, update);
             break;
         }
     }
@@ -307,10 +310,9 @@ pub const Manager = struct {
         else
             try std.fs.path.join(allocator, &.{ cache_home, "Shelly" });
         errdefer allocator.free(cache_root);
-        const aur_git_base_url = try endpoints.normalizeBase(allocator, options.aur_git_base_url);
+        var base_parts = std.mem.splitScalar(u8, options.aur_git_base_url, '|');
+        const aur_git_base_url = try endpoints.normalizeBase(allocator, base_parts.next().?);
         errdefer allocator.free(aur_git_base_url);
-        const aur_rpc_url = try endpoints.rpcUrl(allocator, aur_git_base_url);
-        defer allocator.free(aur_rpc_url);
         const makepkg_command = if (options.makepkg_command) |command|
             try allocator.dupe(u8, command)
         else
@@ -340,7 +342,7 @@ pub const Manager = struct {
             .allocator = allocator,
             .environ = environ,
             .alpm = alpm,
-            .aur_client = try rpc.Client.init(allocator, alpm.io(), aur_rpc_url),
+            .aur_client = try rpc.Client.initBases(allocator, alpm.io(), options.aur_git_base_url),
             .dispatcher = events.Dispatcher.init(allocator),
             .vcs_store = vcs.Store.init(allocator),
             .vcs_changes = std.StringHashMap(VcsChange).init(allocator),
@@ -421,8 +423,12 @@ pub const Manager = struct {
         return self.alpm.io();
     }
 
+    fn originForBase(self: *const Self, package_base: []const u8) []const u8 {
+        return self.aur_client.originForBase(package_base) orelse self.aur_git_base_url;
+    }
+
     fn usesOfficialAur(self: *const Self) bool {
-        return endpoints.isOfficialBase(self.aur_git_base_url);
+        return self.aur_client.bases.items.len <= 1 and endpoints.isOfficialBase(self.aur_git_base_url);
     }
 
     /// Borrows a shared context and forwards it to nested ALPM and HTTP work.
@@ -646,7 +652,13 @@ pub const Manager = struct {
             // Stored VCS revisions do not establish continued publication.
             if (findPackage(response.results, local.name) == null) continue;
             const stored = self.vcs_store.get(local.name);
-            if (stored.len != 0) {
+            const trusted_checkout = if (self.aur_client.bases.items.len > 1) blk: {
+                const base = try self.resolvePkgbase(local.name);
+                const path = try self.cachePath(base);
+                defer self.allocator.free(path);
+                break :blk try self.checkoutOriginMatchesBase(path, base);
+            } else true;
+            if (stored.len != 0 and trusted_checkout) {
                 var candidate = try VcsCheckCandidate.init(
                     self.allocator,
                     local.name,
@@ -710,7 +722,7 @@ pub const Manager = struct {
             if (!candidate.needs_update) continue;
             const local = installed.items[candidate.installed_index];
             const metadata = findPackage(response.results, local.name);
-            try updates.append(self.allocator, try models.Update.init(
+            var update = try models.Update.init(
                 self.allocator,
                 local.name,
                 local.version,
@@ -718,7 +730,12 @@ pub const Manager = struct {
                 if (metadata) |package| package.url orelse "" else "",
                 if (metadata) |package| package.package_base else local.name,
                 if (metadata) |package| package.description orelse "" else "",
-            ));
+            );
+            errdefer update.deinit(self.allocator);
+            if (metadata) |package| if (package.aur_base) |base| {
+                update.aur_base = try self.allocator.dupe(u8, base);
+            };
+            try updates.append(self.allocator, update);
         }
         if (vcs_store_changed) self.saveVcsStore() catch {};
         return updates.toOwnedSlice(self.allocator);
@@ -2494,7 +2511,7 @@ pub const Manager = struct {
             "keyring",
             "recv",
             "--user",
-            "--no-confirm",
+            // Key import has already been approved by ensurePinnedKeys.
             fingerprint,
         }, null, 120);
         defer result.deinit(self.allocator);
@@ -2826,7 +2843,9 @@ pub const Manager = struct {
         defer self.allocator.free(primary_dir);
         const primary = try std.fs.path.join(self.allocator, &.{ primary_dir, "PKGBUILD" });
         defer self.allocator.free(primary);
+        if (self.aur_client.bases.items.len > 1 and !try self.checkoutOriginMatchesBase(primary_dir, package_base)) return null;
         if (std.Io.Dir.cwd().readFileAlloc(self.io(), primary, self.allocator, .limited(max_file_size))) |content| return content else |_| {}
+        if (self.aur_client.bases.items.len > 1) return null;
         const legacy_dir = try self.cachePath(package_name);
         defer self.allocator.free(legacy_dir);
         const legacy = try std.fs.path.join(self.allocator, &.{ legacy_dir, "PKGBUILD" });
@@ -2862,6 +2881,7 @@ pub const Manager = struct {
             self.allocator.free(entry.value_ptr.*);
         }
         self.pkgbase_cache.clearRetainingCapacity();
+        self.aur_client.clearOrigins();
     }
 
     fn cachePkgbase(self: *Self, package_name: []const u8, package_base: []const u8) ![]const u8 {
@@ -2912,7 +2932,7 @@ pub const Manager = struct {
         var result = try self.runAsInvokingUser(&.{ "git", "-C", directory, "remote", "get-url", "origin" }, null, null);
         defer result.deinit(self.allocator);
         if (result.exit_code != 0) return false;
-        const parsed = (try parseAurGitRemote(self.allocator, self.aur_git_base_url, std.mem.trim(u8, result.stdout, " \t\r\n"))) orelse return false;
+        const parsed = (try parseAurGitRemote(self.allocator, self.originForBase(package_base), std.mem.trim(u8, result.stdout, " \t\r\n"))) orelse return false;
         defer self.allocator.free(parsed);
         return std.mem.eql(u8, parsed, package_base);
     }
@@ -2938,7 +2958,7 @@ pub const Manager = struct {
     fn downloadPackageBase(self: *Self, package_base: []const u8) !bool {
         const cache_path = try self.cachePath(package_base);
         defer self.allocator.free(cache_path);
-        const expected_remote = try endpoints.gitRemoteUrl(self.allocator, self.aur_git_base_url, package_base);
+        const expected_remote = try endpoints.gitRemoteUrl(self.allocator, self.originForBase(package_base), package_base);
         defer self.allocator.free(expected_remote);
         const git_dir = try std.fs.path.join(self.allocator, &.{ cache_path, ".git" });
         defer self.allocator.free(git_dir);
@@ -2969,7 +2989,7 @@ pub const Manager = struct {
         const package_base = try self.resolvePkgbase(package_name);
         const cache_path = try self.cachePath(package_base);
         defer self.allocator.free(cache_path);
-        const remote = try endpoints.gitRemoteUrl(self.allocator, self.aur_git_base_url, package_base);
+        const remote = try endpoints.gitRemoteUrl(self.allocator, self.originForBase(package_base), package_base);
         defer self.allocator.free(remote);
         if (!(try self.removeCacheDirectory(cache_path))) return false;
         var clone = try self.runAsInvokingUser(&.{ "git", "clone", remote, cache_path }, null, null);
@@ -3175,9 +3195,13 @@ pub const Manager = struct {
         defer self.allocator.free(cache_path);
         const path = try std.fs.path.join(self.allocator, &.{ cache_path, "PKGBUILD" });
         defer self.allocator.free(path);
-        _ = std.Io.Dir.cwd().statFile(self.io(), path, .{}) catch {
+        if (self.aur_client.bases.items.len > 1 and !try self.checkoutOriginMatchesBase(cache_path, package_base)) {
             if (!(try self.downloadPackage(package_name))) return null;
-        };
+        } else {
+            _ = std.Io.Dir.cwd().statFile(self.io(), path, .{}) catch {
+                if (!(try self.downloadPackage(package_name))) return null;
+            };
+        }
         var info = try (pkgbuild_parser.PkgbuildParser{ .allocator = self.allocator, .io = self.io() }).parser(path);
         defer info.deinit(self.allocator);
         const sources = info.source orelse return null;

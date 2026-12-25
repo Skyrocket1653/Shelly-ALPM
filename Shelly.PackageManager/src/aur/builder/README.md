@@ -50,7 +50,7 @@ planning rejects any change to reviewed inputs; it cannot reconcile a version
 edit into the approval. Normal builds prepare sources and update `pkgver()`
 after dependency installation, refreshing the metadata used for the artifacts.
 
-Unlike `makepkg --printsrcinfo`, `shelly build --makesrcinfo` can download sources
+Unlike `makepkg --printsrcinfo`, `shelly alpm build --makesrcinfo` can download sources
 and update the selected PKGBUILD's version and release. Preparation tools must
 already be available. The CLI uses a temporary work directory and the configured
 source cache, preserving existing build trees and removing temporary work on
@@ -58,7 +58,7 @@ success or failure. Progress goes to stderr; stdout contains only complete
 SRCINFO after successful preparation. Invalid versions or failed writeback
 produce no SRCINFO; an unwritable PKGBUILD is an error in this mode.
 
-`shelly build --updpkgsums` stages a copy of the PKGBUILD, updates checksums,
+`shelly alpm build --updpkgsums` stages a copy of the PKGBUILD, updates checksums,
 and invokes the same native metadata path used by `--makesrcinfo`. It retains
 architecture-specific source arrays, existing algorithms, and explicit `SKIP`
 entries, with SHA-256 as the default. Checksum acquisition skips old integrity

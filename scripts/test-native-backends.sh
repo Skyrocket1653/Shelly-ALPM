@@ -59,7 +59,7 @@ if [[ "$enabled" == true ]]; then default=libalpm; fi
 "$cli" --json config list > "$stage/config-list.json"
 "$cli" --ui-mode config list > "$stage/config-ui.txt"
 "$cli" --help > "$stage/help"
-"$cli" --version > /dev/null
+"$cli" version > /dev/null
 "$cli" utility --completions bash > "$stage/completions"
 if grep -Eq -- '--internal-(download-worker|rlpm-action-worker)' "$stage/help" "$stage/completions"; then
     echo 'Private worker modes appeared in public command documentation' >&2; exit 1

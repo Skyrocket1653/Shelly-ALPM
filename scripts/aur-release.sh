@@ -5,7 +5,7 @@
 # For every selected package this clones the AUR repository into a temporary
 # directory inside this repo, drops in the matching top-level PKGBUILD* plus
 # each local file its source=() array references, regenerates the checksums
-# and .SRCINFO together (shelly build --updpkgsums), shows the resulting diff,
+# and .SRCINFO together (shelly alpm build --updpkgsums), shows the resulting diff,
 # and asks before committing and pushing. Successful preparation also updates
 # the checkout's PKGBUILD (and root .SRCINFO for shelly), except in dry runs.
 # No package build runs by default.

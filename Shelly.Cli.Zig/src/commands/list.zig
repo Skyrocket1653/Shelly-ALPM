@@ -72,6 +72,7 @@ pub const AppImageItem = struct {
 };
 
 pub const AurItem = struct {
+    aur_base: ?[]const u8 = null,
     id: i64 = 0,
     name: []const u8,
     package_base_id: i64 = 0,
@@ -173,7 +174,7 @@ fn dispatchWithRunner(
     runner: anytype,
 ) anyerror!?u8 {
     const backend = backendForPath(invocation.command.path) orelse return null;
-    if (isFlatpakRemoteList(invocation))
+    if (isFlatpakRemoteList(invocation) and !optionEnabled(invocation, "--query-search"))
         return try dispatchFlatpakRemote(context, invocation);
     var result = runner.list(
         context,
@@ -190,16 +191,31 @@ fn dispatchWithRunner(
     };
     defer result.deinit(context.allocator);
 
+    if (result == .flatpak and optionEnabled(invocation, "--query-search")) {
+        var filtered: std.ArrayList(FlatpakItem) = .empty;
+        defer filtered.deinit(context.allocator);
+        for (result.flatpak.items) |item| {
+            if (matchesQuery(invocation, item.id, item.name) or matchesQuery(invocation, item.summary, "")) try filtered.append(context.allocator, item);
+        }
+        const original = result.flatpak.items;
+        result.flatpak.items = filtered.items;
+        defer result.flatpak.items = original;
+        return try renderResult(context, invocation, &result);
+    }
+    return try renderResult(context, invocation, &result);
+}
+
+fn renderResult(context: *runtime.RuntimeContext, invocation: *const parser.Invocation, result: *Result) !u8 {
     if (invocation.globals.ui_mode) {
         var payload = std.Io.Writer.Allocating.init(context.allocator);
         defer payload.deinit();
-        try writeJson(context.allocator, &payload.writer, invocation, &result);
+        try writeJson(context.allocator, &payload.writer, invocation, result);
         try output.writeFrame(context, payload.writer.buffered());
     } else if (invocation.globals.json) {
-        try writeJson(context.allocator, context.stdout, invocation, &result);
+        try writeJson(context.allocator, context.stdout, invocation, result);
         try context.stdout.writeByte('\n');
     } else {
-        try writePlain(context, invocation, &result);
+        try writePlain(context, invocation, result);
     }
     return 0;
 }
@@ -316,7 +332,7 @@ fn writeConfiguredRemotesJson(
     for (remotes) |remote| {
         try json.beginObject();
         try field(&json, "Name", remote.name);
-        try field(&json, "Scope", @intFromEnum(remote.scope));
+        try field(&json, "Scope", @backingInt(remote.scope));
         try field(&json, "Url", remote.url);
         try json.endObject();
     }
@@ -521,7 +537,7 @@ fn writeAppstreamAppJson(
     for (remotes) |remote| {
         try json.beginObject();
         try field(json, "Name", remote.name);
-        try field(json, "Scope", @intFromEnum(remote.scope));
+        try field(json, "Scope", @backingInt(remote.scope));
         try field(json, "Url", "");
         try json.endObject();
     }
@@ -680,6 +696,7 @@ fn writeAurJson(json: *std.json.Stringify, item: AurItem) !void {
     try field(json, "Name", item.name);
     try field(json, "PackageBaseId", item.package_base_id);
     try field(json, "PackageBase", item.package_base);
+    try field(json, "AurBase", item.aur_base);
     try field(json, "Version", item.version);
     try field(json, "Description", item.description);
     try field(json, "Url", item.url);
@@ -903,6 +920,14 @@ fn joinedNames(allocator: std.mem.Allocator, values: []const []const u8) ![]cons
     return std.mem.join(allocator, ", ", values);
 }
 
+fn matchesQuery(invocation: *const parser.Invocation, name: []const u8, description: []const u8) bool {
+    if (invocation.positionals.len == 0) return true;
+    const value = invocation.positionals[0];
+    if (optionEnabled(invocation, "--query-exact")) return std.mem.eql(u8, name, value);
+    if (!optionEnabled(invocation, "--query-search")) return true;
+    return std.ascii.findIgnoreCase(name, value) != null or std.ascii.findIgnoreCase(description, value) != null;
+}
+
 fn selectedAur(
     allocator: std.mem.Allocator,
     invocation: *const parser.Invocation,
@@ -913,6 +938,7 @@ fn selectedAur(
     var selected: std.ArrayList(AurItem) = .empty;
     for (items) |item| {
         if (explicit_only and !dependency_only and !item.explicit) continue;
+        if (!matchesQuery(invocation, item.name, item.description orelse "")) continue;
         if (dependency_only and !explicit_only and item.explicit) continue;
         try selected.append(allocator, item);
     }
@@ -1069,7 +1095,7 @@ fn runAppImage(context: *runtime.RuntimeContext) !Result {
         .raw_update_info = try allocator.dupe(u8, native.raw_update_info),
         .repo_owner = try copyOptionalString(allocator, native.repo_owner),
         .repo_name = try copyOptionalString(allocator, native.repo_name),
-        .update_type = @intCast(@intFromEnum(native.update_type)),
+        .update_type = @intCast(@backingInt(native.update_type)),
         .allow_prerelease = native.allow_prerelease,
         .environment_variables = try PackageManager.appimage.environment.clone(allocator, native.environment_variables),
         .command_line_args = try allocator.dupe(u8, native.command_line_args),
@@ -1106,6 +1132,7 @@ fn runAur(context: *runtime.RuntimeContext, options: ListOptions) !Result {
         .name = try allocator.dupe(u8, native.name),
         .package_base_id = native.package_base_id,
         .package_base = try allocator.dupe(u8, native.package_base),
+        .aur_base = try copyOptionalString(allocator, native.aur_base),
         .version = try allocator.dupe(u8, native.version),
         .description = try copyOptionalString(allocator, native.description),
         .url = try copyOptionalString(allocator, native.url),
@@ -1158,9 +1185,9 @@ fn runFlatpak(context: *runtime.RuntimeContext) !Result {
             .branch = try allocator.dupe(u8, native.branch),
             .latest_commit = try allocator.dupe(u8, native.latest_commit),
             .summary = try allocator.dupe(u8, native.summary),
-            .kind = @intFromEnum(native.kind),
+            .kind = @backingInt(native.kind),
             .remote = try allocator.dupe(u8, native.origin),
-            .install_level = @intFromEnum(native.scope),
+            .install_level = @backingInt(native.scope),
             .installed_size = native.installed_size,
             .ref = ref,
             .full_ref = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ native.origin, ref }),

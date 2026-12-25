@@ -35,7 +35,7 @@ Meanwhile `runStandard()` calls `runCacheClean(...)` unconditionally after a
 successful upgrade. Consequences for a distribution that wants managed cache
 retention:
 
-1. Standalone `shelly upgrade standard` — the most common upgrade command —
+1. Standalone `shelly repo update run` — the most common upgrade command —
    still reaches the cache-clean path regardless of the setting. The
    `cache_clean_extra_entries` confirmation uses `default_response = .accepted`,
    and in automated contexts (for example stdin at EOF) the accepted default
@@ -72,7 +72,7 @@ accepting a deletion. Please confirm whether the accepted default in
 3. **Apply the same policy to the GTK UI's "Clean Package Cache" action**
    (`Shelly.Ui.Gtk`): in managed mode it should hide the action or route it
    through the same setting; today it clears caches regardless of retention.
-4. `shelly purify standard --cache/--aur-cache` remaining explicit,
+4. `shelly alpm clean --cache/--aur-cache` remaining explicit,
    user-initiated overrides is acceptable — no change requested.
 
 ## Test impact for (1)

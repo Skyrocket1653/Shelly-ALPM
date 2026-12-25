@@ -79,7 +79,7 @@ pub fn valueHint(allocator: std.mem.Allocator, requested: []const u8) ![]const u
     const key = config.findCanonicalKey(requested) orelse return "The setting name is not recognized.";
     if (std.mem.eql(u8, key, "ParallelDownloadCount")) return "Expected an integer from 1 to 255.";
     if (std.mem.eql(u8, key, "DaysOfWeek")) return "Expected a comma-separated list of weekday names.";
-    if (std.mem.eql(u8, key, "AurUrl")) return "Expected a valid HTTP or HTTPS AUR base URL.";
+    if (std.mem.eql(u8, key, "AurUrl")) return "Expected ordered HTTP or HTTPS AUR base URLs separated by |.";
     if (std.mem.eql(u8, key, "Time")) return "Expected a time in HH:MM format or null.";
     if (enumChoices(key)) |choices| return std.fmt.allocPrint(allocator, "Expected one of: {s}.", .{try std.mem.join(allocator, ", ", choices)});
     return switch (config.values.get(key).?) {
@@ -146,7 +146,7 @@ fn convertValue(
     if (std.mem.eql(u8, key, "DaysOfWeek"))
         return .{ .array = try parseDays(allocator, text) };
     if (std.mem.eql(u8, key, "AurUrl")) {
-        if (!aur_url.isValidBase(text)) return error.InvalidValue;
+        if (!aur_url.isValidList(text)) return error.InvalidValue;
         return .{ .string = text };
     }
     if (std.mem.eql(u8, key, "Time")) {
