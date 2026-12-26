@@ -71,6 +71,12 @@ pub fn dispatch(
         !optionEnabled(invocation, "--prepare-isolated-source-keys") and optionValue(invocation, "--apply-pkgver") == null)
         return try managedManualBuild(context, invocation);
 
+    return try executeBuildInvocation(context, invocation);
+}
+
+// The command has already been selected and any required managed snapshot
+// prepared. Execute directly rather than re-entering the public dispatcher.
+fn executeBuildInvocation(context: *runtime.RuntimeContext, invocation: *const parser.Invocation) !u8 {
     var diagnostic: ?PackageManager.pkgbuild.parser.Diagnostic = null;
     const previous_diagnostic = context.preparation_diagnostic;
     context.preparation_diagnostic = &diagnostic;
@@ -217,7 +223,7 @@ fn managedManualBuild(context: *runtime.RuntimeContext, invocation: *const parse
     var staged_invocation = invocation.*;
     staged_invocation.arguments = args.items;
     staged_invocation.positionals = &.{staged_path};
-    return (try dispatch(context, &staged_invocation)) orelse return error.InvalidBuildInvocation;
+    return executeBuildInvocation(context, &staged_invocation);
 }
 
 /// Post-build hook. The artifact report wins over the install flag: a
