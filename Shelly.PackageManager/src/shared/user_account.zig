@@ -1,6 +1,7 @@
 //! Owned account records resolved through libc NSS, including systemd-homed.
 const std = @import("std");
 pub const caller_io = @import("caller_io.zig");
+pub const managed_build = @import("managed_build.zig");
 
 pub const Account = struct {
     username: []u8,

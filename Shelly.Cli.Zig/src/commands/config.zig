@@ -38,6 +38,9 @@ fn dispatchImpl(
         if (invocation.globals.ui_mode) try output.writeInfoFrame(context, saved) else try output.writeSuccess(context, saved);
         return 0;
     }
+    if (!@import("builtin").is_test and (std.mem.eql(u8, invocation.command.path, "shelly config reset") or (std.mem.eql(u8, invocation.command.path, "shelly config set") and !std.ascii.eqlIgnoreCase(invocation.positionals[0], "AppImageInstallPath")))) {
+        if (try @import("../runtime/elevation.zig").relaunchIfNeeded(context, invocation.arguments)) |code| return code;
+    }
     const manager = config_manager.Manager.init(context);
 
     if (std.mem.eql(u8, invocation.command.path, "shelly config list")) {

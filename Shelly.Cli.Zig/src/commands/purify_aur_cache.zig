@@ -100,7 +100,7 @@ pub fn execute(
         // deleteTree walks relative to directory handles and never follows
         // symlinks, including a directory replaced by a link after preview.
         const name = std.fs.path.basename(removal.full_path);
-        if (delegate) {
+        if (delegate and !std.mem.eql(u8, root_path, PackageManager.user_account.managed_build.aur_cache)) {
             // The subprocess opens and removes entries with the caller's rights.
             try PackageManager.user_account.caller_io.runWithCwd(context.allocator, context.io, context.environ, &.{ "/usr/bin/rm", if (removal.directory) "-rf" else "-f", "--", name }, null, .{ .dir = root });
         } else if (removal.directory) {

@@ -226,7 +226,7 @@ fn executeAllWithRunner(
     var local_index = local_pkgbuild.Index.init(context.allocator);
     defer local_index.deinit();
     var local_rows: ?[]const local_pkgbuild.UpdateRow = null;
-    if (local_pkgbuild.isPublicAll(invocation, "list") and !@import("../runtime/elevation.zig").isRoot()) {
+    if (local_pkgbuild.isPublicAll(invocation, "list")) {
         if (parser.backendSelected(invocation, "pkgbuild") or parser.backendSelected(invocation, "aur")) local_index = try local_pkgbuild.registeredIndex(context);
         if (parser.backendSelected(invocation, "pkgbuild") and !optionEnabled(invocation, "--no-pkgbuild"))
             local_rows = try local_pkgbuild.collectUpdates(context, &local_index, null, checkOptions(invocation).no_devel);

@@ -24,7 +24,13 @@ pub fn binHome(context: *const runtime.RuntimeContext) ![]const u8 {
 }
 
 pub fn configPath(context: *const runtime.RuntimeContext) ![]const u8 {
+    if (!@import("builtin").is_test) return context.allocator.dupe(u8, "/etc/shelly/config.json");
     return std.fs.path.join(context.allocator, &.{ try configHome(context), "shelly", "config.json" });
+}
+
+pub fn aurCache(context: *const runtime.RuntimeContext) ![]const u8 {
+    if (!@import("builtin").is_test) return context.allocator.dupe(u8, user_account.managed_build.aur_cache);
+    return shellyCache(context, &.{});
 }
 
 pub fn shellyCache(context: *const runtime.RuntimeContext, parts: []const []const u8) ![]const u8 {

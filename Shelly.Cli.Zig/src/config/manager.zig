@@ -26,7 +26,8 @@ pub const Manager = struct {
             .limited(4 * 1024 * 1024),
         ) catch |err| switch (err) {
             error.FileNotFound => {
-                try self.save(&config);
+                if (@import("builtin").is_test or std.c.geteuid() == 0) try self.save(&config);
+                try self.overlayUserAppImage(&config);
                 return config;
             },
             else => return err,
@@ -40,15 +41,29 @@ pub const Manager = struct {
             error.OutOfMemory => return err,
             else => {
                 self.recoverFromUnreadableConfig(&config, config_path, err);
+                try self.overlayUserAppImage(&config);
                 return config;
             },
         };
         if (parsed != .object) {
             self.recoverFromUnreadableConfig(&config, config_path, error.InvalidConfig);
+            try self.overlayUserAppImage(&config);
             return config;
         }
         try config.overlay(parsed.object);
+        try self.overlayUserAppImage(&config);
         return config;
+    }
+
+    fn overlayUserAppImage(self: Manager, config: *model.Config) !void {
+        if (@import("builtin").is_test or std.c.geteuid() == 0) return;
+        const path = try std.fs.path.join(self.context.allocator, &.{ try xdg.configHome(self.context), "shelly", "config.json" });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(self.context.io, path, self.context.allocator, .limited(1024 * 1024)) catch return;
+        const value = std.json.parseFromSliceLeaky(std.json.Value, self.context.allocator, bytes, .{}) catch return;
+        if (value != .object) return;
+        if (value.object.get("AppImageInstallPath")) |item| {
+            if (item == .string or item == .null) try config.values.put(self.context.allocator, "AppImageInstallPath", item);
+        }
     }
 
     /// An unreadable file is kept aside and replaced with the defaults, so one
@@ -65,6 +80,10 @@ pub const Manager = struct {
         unreadable_config_reported.store(true, .seq_cst);
 
         const allocator = self.context.allocator;
+        if (!@import("builtin").is_test and std.c.geteuid() != 0) {
+            warn(self.context, "System configuration is unreadable: {s}. Ask an administrator to repair it.", .{@errorName(json_error)});
+            return;
+        }
         var kept: ?[]u8 = std.fmt.allocPrint(allocator, "{s}.corrupt", .{config_path}) catch null;
         if (kept) |copy| {
             std.Io.Dir.renameAbsolute(config_path, copy, self.context.io) catch |err| {
@@ -113,6 +132,7 @@ pub const Manager = struct {
             .{ .make_path = true, .replace = true },
         );
         defer staged.deinit(self.context.io);
+        if (!@import("builtin").is_test) try staged.file.setPermissions(self.context.io, .fromMode(0o644));
         try staged.file.writeStreamingAll(self.context.io, output.writer.buffered());
         try staged.file.sync(self.context.io);
         try staged.replace(self.context.io);
@@ -126,6 +146,22 @@ pub const Manager = struct {
     pub fn update(self: Manager, key: []const u8, value: []const u8) !bool {
         var config = try self.read();
         if (!try config.set(self.context.allocator, key, value)) return false;
+        if (!@import("builtin").is_test and std.c.geteuid() != 0 and std.ascii.eqlIgnoreCase(key, "AppImageInstallPath")) {
+            const a = self.context.allocator;
+            const path = try std.fs.path.join(a, &.{ try xdg.configHome(self.context), "shelly", "config.json" });
+            var object: std.json.ObjectMap = .empty;
+            if (std.Io.Dir.cwd().readFileAlloc(self.context.io, path, a, .limited(1024 * 1024))) |bytes| {
+                const previous = try std.json.parseFromSliceLeaky(std.json.Value, a, bytes, .{});
+                if (previous != .object) return error.InvalidConfig;
+                object = previous.object;
+            } else |err| if (err != error.FileNotFound) return err;
+            try object.put(a, "AppImageInstallPath", config.values.get("AppImageInstallPath").?);
+            var file = try std.Io.Dir.cwd().createFileAtomic(self.context.io, path, .{ .make_path = true, .replace = true });
+            defer file.deinit(self.context.io);
+            try file.file.writeStreamingAll(self.context.io, try std.json.Stringify.valueAlloc(a, std.json.Value{ .object = object }, .{}));
+            try file.replace(self.context.io);
+            return true;
+        }
         try self.save(&config);
         return true;
     }

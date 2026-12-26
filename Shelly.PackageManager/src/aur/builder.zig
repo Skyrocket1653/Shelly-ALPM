@@ -421,7 +421,7 @@ pub fn invokingUserCleanCommand(
     const gid = try std.fmt.bufPrint(&gid_buffer, "{d}", .{account.gid});
     var result = try cleanUserCommand(
         allocator,
-        account.home,
+        user_account.managed_build.managedHome(environ, account) orelse account.home,
         uid,
         gid,
         build_path.baseline,

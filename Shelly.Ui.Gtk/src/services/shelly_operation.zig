@@ -20,6 +20,7 @@ fn purifyCacheRoot(allocator: std.mem.Allocator, args: []const []const u8, envir
         if (std.mem.eql(u8, arg, "--aur-cache")) enabled = true;
     }
     if (!enabled) return null;
+    if (!builtin.is_test) return allocator.dupe(u8, "/var/cache/shelly/aur");
     if (environment.get("XDG_CACHE_HOME")) |cache| {
         if (std.fs.path.isAbsolute(cache)) return try std.fs.path.join(allocator, &.{ cache, "Shelly" });
     }
@@ -428,6 +429,13 @@ pub const ShellyCommands = struct {
         var argv: std.ArrayListUnmanaged([]const u8) = .empty;
         try argv.append(alloc, "install");
         try argv.append(alloc, "aur");
+        if (!builtin.is_test) {
+            if (runtime.config) |service| {
+                if (service.get()) |cfg| {
+                    if (cfg.AtollAurEnabled) try argv.appendSlice(alloc, &.{ "--aur-url", "https://atoll.seafoam-labs.org" });
+                } else |_| {}
+            }
+        }
         for (names) |n| try argv.append(alloc, n);
         return argv.toOwnedSlice(alloc);
     }

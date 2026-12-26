@@ -133,6 +133,7 @@ pub const ShellyBuildConfiguration = struct {
         allocator: std.mem.Allocator,
         environ: std.process.Environ,
     ) !*Self {
+        if (!@import("builtin").is_test) return initFromPaths(io, allocator, system_path, "/etc/shelly/shellybuild.conf");
         const user_path = try resolveUserConfigurationPath(allocator, io, environ);
         defer allocator.free(user_path);
         return initFromPaths(io, allocator, system_path, user_path);
@@ -556,7 +557,7 @@ test "shellybuild compression presets merge without changing omitted defaults" {
         defer allocator.free(user);
         const config = try ShellyBuildConfiguration.initFromBuffers(allocator, system, user);
         defer config.deinit();
-        try std.testing.expectEqual(level, @intFromEnum(config.package.compression_level.?));
+        try std.testing.expectEqual(level, @backingInt(config.package.compression_level.?));
         try std.testing.expectEqualStrings(".pkg.tar.zst", config.package.extension);
     }
 }

@@ -63,6 +63,14 @@ pub fn dispatch(
     invocation: *const parser.Invocation,
 ) !?u8 {
     if (!std.mem.eql(u8, invocation.command.path, command_path)) return null;
+    if (!@import("builtin").is_test and elevation.isRoot() and
+        !std.mem.eql(u8, context.environ.getPosix("HOME") orelse "", PackageManager.user_account.managed_build.home) and
+        !optionEnabled(invocation, "--coordinator-child") and
+        !optionEnabled(invocation, "--makesrcinfo") and !optionEnabled(invocation, "--updpkgsums") and
+        !optionEnabled(invocation, "--review-only") and !optionEnabled(invocation, "--resolve-dependencies") and
+        !optionEnabled(invocation, "--prepare-isolated-source-keys") and optionValue(invocation, "--apply-pkgver") == null)
+        return try managedManualBuild(context, invocation);
+
     var diagnostic: ?PackageManager.pkgbuild.parser.Diagnostic = null;
     const previous_diagnostic = context.preparation_diagnostic;
     context.preparation_diagnostic = &diagnostic;
@@ -170,6 +178,46 @@ pub fn dispatch(
         return try executeJson(context, invocation, &runner);
     const exit_code = try executeWithRunner(context, invocation, &runner);
     return try postBuildExitCode(context, invocation, &runner, exit_code);
+}
+
+/// A direct root host build must not give nobody write access to the caller's
+/// recipe checkout. Build from a retained snapshot instead.
+fn managedManualBuild(context: *runtime.RuntimeContext, invocation: *const parser.Invocation) !u8 {
+    const a = context.allocator;
+    const managed = PackageManager.user_account.managed_build;
+    const requested = if (invocation.positionals.len == 0) "PKGBUILD" else invocation.positionals[0];
+    const absolute = try std.Io.Dir.cwd().realPathFileAlloc(context.io, requested, a);
+    var environment = try managed.Environment.init(a, context.io, context.environ);
+    defer environment.deinit(a);
+    const staged = try @import("local_pkgbuild.zig").stageRecipe(context, std.fs.path.dirname(absolute) orelse return error.InvalidPkgbuildPath);
+    const staged_path = try std.fs.path.join(a, &.{ staged.directory, std.fs.path.basename(absolute) });
+    try context.stderr.print("Building as nobody; build snapshot and artifacts: {s}\n", .{staged.directory});
+    var args: std.ArrayList([]const u8) = .empty;
+    try args.appendSlice(a, invocation.arguments);
+    if (invocation.positionals.len != 0) {
+        var index = args.items.len;
+        while (index > 0) {
+            index -= 1;
+            if (std.mem.eql(u8, args.items[index], requested)) {
+                args.items[index] = staged_path;
+                break;
+            }
+        }
+    } else try args.append(a, staged_path);
+    const original_map = context.environment;
+    const original_env = context.environ;
+    context.environment = &environment.map;
+    context.environ = environment.environ;
+    defer {
+        context.environment = original_map;
+        context.environ = original_env;
+    }
+    if (!hostCoordinatorRequested(invocation) and !isolatedRequested(invocation))
+        return (try elevation.runAsInvokingUser(context, args.items)) orelse return error.InvokingUserUnavailable;
+    var staged_invocation = invocation.*;
+    staged_invocation.arguments = args.items;
+    staged_invocation.positionals = &.{staged_path};
+    return (try dispatch(context, &staged_invocation)) orelse return error.InvalidBuildInvocation;
 }
 
 /// Post-build hook. The artifact report wins over the install flag: a

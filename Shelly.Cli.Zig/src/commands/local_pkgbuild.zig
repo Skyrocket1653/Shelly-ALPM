@@ -5,6 +5,7 @@ const spec = @import("../cli/spec.zig");
 const runtime = @import("../runtime/context.zig");
 const xdg = @import("../runtime/xdg.zig");
 const elevation = @import("../runtime/elevation.zig");
+const managed = pm.user_account.managed_build;
 
 const eql = @import("system_manifest.zig").eql;
 const Revision = struct { url: []const u8, branch: []const u8, commit: []const u8 };
@@ -20,21 +21,18 @@ pub const Recipe = struct { name: []const u8, path: []const u8 };
 pub const Index = std.StringHashMap(Recipe);
 const cwd = std.Io.Dir.cwd;
 
-fn noRoot() !void {
-    if (elevation.isRoot()) return error.RunLocalPkgbuildAsRegularUser;
-}
-
 pub fn resolvePath(context: *runtime.RuntimeContext, path: []const u8, base: []const u8) ![]const u8 {
     if (path.len == 0) return error.EmptyRecipePath;
     const a = context.allocator;
     const expanded = if (std.mem.startsWith(u8, path, "~/"))
-        try std.fs.path.join(a, &.{ xdg.getEnv(context, "HOME") orelse return error.HomeNotConfigured, path[2..] })
+        try std.fs.path.join(a, &.{ try pm.user_account.callerHome(a, context.environ), path[2..] })
     else
         path;
     return std.fs.path.resolveAlloc(a, &.{ base, expanded });
 }
 
 fn registryPath(context: *runtime.RuntimeContext) ![]const u8 {
+    if (!@import("builtin").is_test) return context.allocator.dupe(u8, managed.config ++ "/pkgbuild-paths.json");
     return std.fs.path.join(context.allocator, &.{ try xdg.configHome(context), "shelly", "pkgbuild-paths.json" });
 }
 
@@ -52,17 +50,17 @@ fn atomicWrite(context: *runtime.RuntimeContext, path: []const u8, data: []const
     var random: [16]u8 = undefined;
     context.io.random(&random);
     const temporary = try std.fmt.allocPrint(context.allocator, "{s}.{s}.tmp", .{ path, std.fmt.bytesToHex(random, .lower) });
-    var file = try cwd().createFile(context.io, temporary, .{ .exclusive = true, .permissions = .fromMode(0o600) });
+    var file = try cwd().createFile(context.io, temporary, .{ .exclusive = true, .permissions = .fromMode(if (@import("builtin").is_test) 0o600 else 0o644) });
     defer cwd().deleteFile(context.io, temporary) catch {};
     {
         defer file.close(context.io);
+        if (!@import("builtin").is_test) try file.setPermissions(context.io, .fromMode(0o644));
         try file.writeStreamingAll(context.io, data);
     }
     try std.Io.Dir.rename(.cwd(), temporary, .cwd(), path, context.io);
 }
 
 pub fn discover(context: *runtime.RuntimeContext, paths: []const []const u8, base: []const u8) !Index {
-    try noRoot();
     const a = context.allocator;
     var index = Index.init(a);
     errdefer index.deinit();
@@ -116,6 +114,7 @@ fn sorted(context: *runtime.RuntimeContext, index: *const Index) ![]Recipe {
 }
 
 fn receiptPath(context: *runtime.RuntimeContext, name: []const u8) ![]const u8 {
+    if (!@import("builtin").is_test) return std.fs.path.join(context.allocator, &.{ managed.state, "pkgbuild", name });
     return std.fs.path.join(context.allocator, &.{ try xdg.stateHome(context), "shelly", "pkgbuild", name });
 }
 
@@ -286,10 +285,33 @@ pub fn localBuildOverrides(context: *runtime.RuntimeContext, invocation: *const 
     return flags.toOwnedSlice(context.allocator);
 }
 
-pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: bool, no_check: bool, reviewed: bool, aur_url: ?[]const u8, overrides: []const []const u8) !void {
-    try noRoot();
+pub const StagedRecipe = struct { directory: []const u8, path: []const u8, fingerprint: []const u8 };
+
+pub fn stageRecipe(context: *runtime.RuntimeContext, source: []const u8) !StagedRecipe {
     const a = context.allocator;
-    const configured_root = try xdg.shellyCache(context, &.{"pkgbuild"});
+    var random: [16]u8 = undefined;
+    context.io.random(&random);
+    const stage = try std.fs.path.join(a, &.{ managed.local_cache, &std.fmt.bytesToHex(random, .lower) });
+    try cwd().createDir(context.io, stage, .fromMode(0o700));
+    errdefer cwd().deleteTree(context.io, stage) catch {};
+    const fingerprint = try snapshot(context, source, stage);
+    // Transfer only a new private snapshot, never the original recipe tree.
+    const owner = (try pm.user_account.byName(a, "nobody")) orelse return error.BuildUserUnavailable;
+    defer owner.deinit(a);
+    const identity = try std.fmt.allocPrint(a, "{d}:{d}", .{ owner.uid, owner.gid });
+    const ownership = try std.process.run(a, context.io, .{ .argv = &.{ "/usr/bin/chown", "-R", "--no-dereference", "--", identity, stage } });
+    defer a.free(ownership.stdout);
+    defer a.free(ownership.stderr);
+    if (ownership.term != .exited or ownership.term.exited != 0) return error.BuildOwnershipFailed;
+    return .{ .directory = stage, .path = try std.fs.path.join(a, &.{ stage, "PKGBUILD" }), .fingerprint = fingerprint };
+}
+
+pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: bool, no_check: bool, reviewed: bool, aur_url: ?[]const u8, overrides: []const []const u8) !void {
+    const a = context.allocator;
+    if (!elevation.isRoot()) return error.ElevationRequired;
+    var environment = try managed.Environment.init(a, context.io, context.environ);
+    defer environment.deinit(a);
+    const configured_root = managed.local_cache;
     try cwd().createDirPath(context.io, configured_root);
     const root = try cwd().realPathFileAlloc(context.io, configured_root, a);
     const source = std.fs.path.dirname(recipe.path).?;
@@ -297,19 +319,17 @@ pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: boo
     const previous = try installedInfo(context, recipe.name);
     var recipe_hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(recipe.path, &recipe_hash, .{});
-    const source_cache = try std.fs.path.join(a, &.{ root, "sources", &std.fmt.bytesToHex(recipe_hash, .lower) });
-    try cwd().createDirPath(context.io, source_cache);
-    var random: [16]u8 = undefined;
-    context.io.random(&random);
-    const stage = try std.fs.path.join(a, &.{ root, &std.fmt.bytesToHex(random, .lower) });
-    try cwd().createDir(context.io, stage, .fromMode(0o700));
+    const source_cache = try std.fs.path.join(a, &.{ managed.home, "sources", &std.fmt.bytesToHex(recipe_hash, .lower) });
+    try pm.user_account.caller_io.makePath(a, context.io, environment.environ, source_cache);
+    const staged_recipe = try stageRecipe(context, source);
+    const stage = staged_recipe.directory;
+    const fingerprint = staged_recipe.fingerprint;
     var completed = false;
     defer if (completed) {
         cwd().deleteTree(context.io, stage) catch {};
     } else {
         context.stderr.print("Build snapshot retained: {s}\n", .{stage}) catch {};
     };
-    const fingerprint = try snapshot(context, source, stage);
     const staged = try std.fs.path.join(a, &.{ stage, "PKGBUILD" });
     var args: std.ArrayList([]const u8) = .empty;
     try args.appendSlice(a, &.{ "build", "--install", "--sync-deps", "--record-vcs", "--local-source-cache", source_cache, "--package", recipe.name });
@@ -323,7 +343,17 @@ pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: boo
     const legacy = try spec.Manifest.load(a);
     const invocation = try parser.parse(a, &legacy, args.items);
     if (invocation != .dispatch) return error.InvalidInternalOperation;
-    if (try context.dispatch(&invocation.dispatch) != 0) return error.LocalBuildFailed;
+    {
+        const original_environment = context.environment;
+        const original_environ = context.environ;
+        context.environment = &environment.map;
+        context.environ = environment.environ;
+        defer {
+            context.environment = original_environment;
+            context.environ = original_environ;
+        }
+        if (try context.dispatch(&invocation.dispatch) != 0) return error.LocalBuildFailed;
+    }
     const installed = (try installedInfo(context, recipe.name)) orelse return error.LocalInstallationIncomplete;
     // The interactive native installer can return zero after cancellation.
     // Do not advance the receipt unless the installed record really changed.
@@ -420,7 +450,12 @@ fn updateState(context: *runtime.RuntimeContext, recipe: Recipe, no_devel: bool)
         var unknown = false;
         for (saved.revisions) |revision| {
             const ref = if (revision.branch.len == 0) "HEAD" else try std.fmt.allocPrint(a, "refs/heads/{s}", .{revision.branch});
-            const result = pm.process_runner.runWithEnvironment(a, context.io, context.environ, &.{ "git", "ls-remote", "--exit-code", "--", revision.url, ref }, null, 15) catch {
+            var env: ?managed.Environment = if (elevation.isRoot()) try managed.Environment.init(a, context.io, context.environ) else null;
+            defer if (env) |*value| value.deinit(a);
+            const effective = if (env) |value| value.environ else context.environ;
+            var git = try pm.user_account.caller_io.command(a, effective, &.{ "/usr/bin/git", "ls-remote", "--exit-code", "--", revision.url, ref });
+            defer git.deinit(a);
+            const result = pm.process_runner.runWithEnvironment(a, context.io, effective, git.asConst(), null, 15) catch {
                 unknown = true;
                 continue;
             };
@@ -529,6 +564,10 @@ fn has(invocation: *const parser.Invocation, flag: []const u8) bool {
 
 pub fn dispatch(context: *runtime.RuntimeContext, invocation: *const parser.Invocation) !?u8 {
     if (!std.mem.startsWith(u8, invocation.command.path, "shelly pkgbuild ")) return null;
+    const operation = invocation.command.path["shelly pkgbuild ".len..];
+    if (eql(operation, "install") or eql(operation, "update run") or eql(operation, "path add") or eql(operation, "path remove")) {
+        if (try elevation.relaunchIfNeeded(context, invocation.arguments)) |code| return code;
+    }
     execute(context, invocation) catch |err| {
         try context.stderr.print("Local PKGBUILD operation failed: {s}\n", .{@errorName(err)});
         return 1;
@@ -537,7 +576,6 @@ pub fn dispatch(context: *runtime.RuntimeContext, invocation: *const parser.Invo
 }
 
 fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocation) !void {
-    try noRoot();
     const a = context.allocator;
     const operation = invocation.command.path["shelly pkgbuild ".len..];
     if (eql(operation, "install") or eql(operation, "update run")) _ = try localBuildOverrides(context, invocation);

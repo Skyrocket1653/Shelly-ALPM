@@ -103,7 +103,8 @@ pub fn dispatch(
     var local_rows: []const local_pkgbuild.UpdateRow = &.{};
     // Keep the existing elevated/UI ABI unchanged. The public CLI's parent
     // owns the user's registry and local builds, never the elevated child.
-    if (!running_as_root and local_pkgbuild.isPublicAll(original, "run")) {
+    if (local_pkgbuild.isPublicAll(original, "run")) {
+        if (try elevation.relaunchIfNeeded(context, original.arguments)) |code| return code;
         _ = try local_pkgbuild.localBuildOverrides(context, original);
         var index = if (parser.backendSelected(original, "pkgbuild") or parser.backendSelected(original, "aur")) try local_pkgbuild.registeredIndex(context) else local_pkgbuild.Index.init(context.allocator);
         defer index.deinit();
@@ -1016,8 +1017,10 @@ fn runAppImage(
             if (exit_code != 0) return UpgradeError.BackendFailed;
             return;
         }
-        // A direct root invocation has no user to re-launch as. Continue
-        // with root's own user-scoped AppImage store in that case.
+        // Standalone AppImage stores are per-user. A direct root aggregate
+        // update cannot infer a user; use dec update for declared targets.
+        try context.stderr.writeAll("No invoking application user; skipping legacy user AppImage updates. Use dec update for scoped installations.\n");
+        return;
     }
 
     const configuration = config_manager.Manager.init(context).read() catch
