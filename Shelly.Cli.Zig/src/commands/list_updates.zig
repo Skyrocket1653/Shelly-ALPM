@@ -126,6 +126,8 @@ pub const CheckOptions = struct {
     show_hidden: bool = false,
     no_devel: bool = false,
     aur_url: ?[]const u8 = null,
+    aur_targets: ?[]const []const u8 = null,
+    require_aur_publication: bool = false,
 };
 
 const Real = struct {
@@ -792,7 +794,7 @@ fn runAur(context: *runtime.RuntimeContext, options: CheckOptions) !Result {
         .show_hidden_packages = options.show_hidden,
     });
     defer manager.deinit();
-    const native_updates = try manager.getPackagesNeedingUpdate(!options.no_devel);
+    const native_updates = try manager.getPackagesNeedingUpdateFor(!options.no_devel, options.aur_targets, options.require_aur_publication);
     defer PackageManager.aur.models.Update.deinitSlice(context.allocator, native_updates);
 
     const arena = try context.allocator.create(std.heap.ArenaAllocator);

@@ -5,6 +5,7 @@ const aur_url = @import("aur_url.zig");
 
 pub const Config = struct {
     values: std.json.ObjectMap,
+    allocator: ?std.mem.Allocator = null,
 
     pub fn defaults(allocator: std.mem.Allocator) !Config {
         const parsed = try std.json.parseFromSliceLeaky(
@@ -18,12 +19,22 @@ pub const Config = struct {
         var iterator = parsed.object.iterator();
         while (iterator.next()) |entry|
             try values.put(allocator, entry.key_ptr.*, entry.value_ptr.*);
-        return .{ .values = values };
+        return .{ .values = values, .allocator = allocator };
     }
 
     pub fn overlay(self: *Config, object: std.json.ObjectMap) !void {
         var iterator = self.values.iterator();
         while (iterator.next()) |entry| {
+            if (std.mem.eql(u8, entry.key_ptr.*, "AurUrls")) {
+                if (object.get("AurUrls")) |incoming| {
+                    if (!validAurArray(incoming)) return error.InvalidConfig;
+                    entry.value_ptr.* = incoming;
+                } else if (object.get("AurUrl")) |legacy| {
+                    if (legacy != .string) return error.InvalidConfig;
+                    entry.value_ptr.* = try parseAurUrls(self.allocator orelse return error.InvalidConfig, legacy.string);
+                }
+                continue;
+            }
             const incoming = object.get(entry.key_ptr.*) orelse continue;
             // Older versions accepted arbitrary numbers. Keep the default
             // for an invalid saved limit without discarding other settings.
@@ -45,6 +56,7 @@ pub const Config = struct {
     }
 
     pub fn findCanonicalKey(self: *const Config, requested: []const u8) ?[]const u8 {
+        if (std.ascii.eqlIgnoreCase(requested, "AurUrl")) return "AurUrls";
         for (self.values.keys()) |key| {
             if (std.ascii.eqlIgnoreCase(key, requested)) return key;
         }
@@ -79,7 +91,7 @@ pub fn valueHint(allocator: std.mem.Allocator, requested: []const u8) ![]const u
     const key = config.findCanonicalKey(requested) orelse return "The setting name is not recognized.";
     if (std.mem.eql(u8, key, "ParallelDownloadCount")) return "Expected an integer from 1 to 255.";
     if (std.mem.eql(u8, key, "DaysOfWeek")) return "Expected a comma-separated list of weekday names.";
-    if (std.mem.eql(u8, key, "AurUrl")) return "Expected ordered HTTP or HTTPS AUR base URLs separated by |.";
+    if (std.mem.eql(u8, key, "AurUrls")) return "Expected an ordered JSON array or HTTP(S) AUR base URLs separated by |.";
     if (std.mem.eql(u8, key, "Time")) return "Expected a time in HH:MM format or null.";
     if (enumChoices(key)) |choices| return std.fmt.allocPrint(allocator, "Expected one of: {s}.", .{try std.mem.join(allocator, ", ", choices)});
     return switch (config.values.get(key).?) {
@@ -145,9 +157,8 @@ fn convertValue(
     }
     if (std.mem.eql(u8, key, "DaysOfWeek"))
         return .{ .array = try parseDays(allocator, text) };
-    if (std.mem.eql(u8, key, "AurUrl")) {
-        if (!aur_url.isValidList(text)) return error.InvalidValue;
-        return .{ .string = text };
+    if (std.mem.eql(u8, key, "AurUrls")) {
+        return parseAurUrls(allocator, text);
     }
     if (std.mem.eql(u8, key, "Time")) {
         if (text.len == 0 or std.ascii.eqlIgnoreCase(text, "null")) return .null;
@@ -190,10 +201,43 @@ fn displayValue(
         .string => |string| string,
         .array => |array| if (std.mem.eql(u8, key, "DaysOfWeek"))
             try displayDays(allocator, array.items)
+        else if (std.mem.eql(u8, key, "AurUrls"))
+            try displayAurUrls(allocator, array.items)
         else
             "",
         else => null,
     };
+}
+
+fn validAurArray(value: std.json.Value) bool {
+    if (value != .array or value.array.items.len == 0) return false;
+    for (value.array.items) |item| {
+        if (item != .string or !aur_url.isValidBase(item.string)) return false;
+    }
+    return true;
+}
+
+fn parseAurUrls(allocator: std.mem.Allocator, text: []const u8) !std.json.Value {
+    if (std.mem.startsWith(u8, std.mem.trim(u8, text, " \t\r\n"), "[")) {
+        const value = try std.json.parseFromSliceLeaky(std.json.Value, allocator, text, .{ .allocate = .alloc_always });
+        if (!validAurArray(value)) return error.InvalidValue;
+        return value;
+    }
+    if (!aur_url.isValidList(text)) return error.InvalidValue;
+    var urls = std.json.Array.init(allocator);
+    var parts = std.mem.splitScalar(u8, text, '|');
+    while (parts.next()) |part| try urls.append(.{ .string = try allocator.dupe(u8, std.mem.trim(u8, part, " \t\r\n")) });
+    return .{ .array = urls };
+}
+
+fn displayAurUrls(allocator: std.mem.Allocator, values: []const std.json.Value) ![]const u8 {
+    var urls: std.ArrayList([]const u8) = .empty;
+    defer urls.deinit(allocator);
+    for (values) |value| {
+        if (value != .string) return error.InvalidConfig;
+        try urls.append(allocator, value.string);
+    }
+    return std.mem.join(allocator, "|", urls.items);
 }
 
 fn parseBool(text: []const u8) ?bool {
@@ -437,4 +481,27 @@ test "older configs keep optional backend update checks enabled and validate sav
         try saved.put(allocator, key, .{ .string = "true" });
         try std.testing.expectError(error.InvalidConfig, config.overlay(saved));
     }
+}
+
+test "AUR URL list settings migrate legacy strings and retain ordered values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var config = try Config.defaults(a);
+    try std.testing.expectEqualStrings("https://aur.archlinux.org", (try config.getDisplay(a, "AurUrls")).?);
+    try std.testing.expect(try config.set(a, "AurUrls", "https://first.example|https://second.example"));
+    try std.testing.expectEqual(@as(usize, 2), config.values.get("AurUrls").?.array.items.len);
+    try std.testing.expectEqualStrings("https://first.example|https://second.example", (try config.getDisplay(a, "AurUrl")).?);
+    try std.testing.expect(try config.set(a, "AurUrls", "[\"https://other.example\",\"https://aur.archlinux.org\"]"));
+    try std.testing.expect(!try config.set(a, "AurUrls", "[]"));
+    try std.testing.expect(!try config.set(a, "AurUrls", "https://example.org|"));
+    var old: std.json.ObjectMap = .empty;
+    try old.put(a, "AurUrl", .{ .string = "https://old.example|https://aur.archlinux.org" });
+    try config.overlay(old);
+    try std.testing.expectEqualStrings("https://old.example|https://aur.archlinux.org", (try config.getDisplay(a, "AurUrls")).?);
+    var both = old;
+    try both.put(a, "AurUrls", config.values.get("AurUrls").?);
+    try both.put(a, "AurUrl", .{ .string = "https://ignored.example" });
+    try config.overlay(both);
+    try std.testing.expectEqualStrings("https://old.example|https://aur.archlinux.org", (try config.getDisplay(a, "AurUrls")).?);
 }

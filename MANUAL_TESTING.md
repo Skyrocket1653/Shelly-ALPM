@@ -341,16 +341,16 @@ are skipped when unprivileged.
 
 ### Custom AUR Base URL (Atoll Compatibility)
 
-- [ ] Configure custom base URL: `shelly config set AurUrl https://atoll.seafoam-labs.org`
+- [ ] Configure custom base URL: `shelly config set AurUrls https://atoll.seafoam-labs.org`
 - [ ] Verify RPC search and package info queries against the configured base
 - [ ] Verify `shelly aur search --pkgbuild <pkg>` retrieves `PKGBUILD` via Git checkout instead of cgit
 - [ ] Install normal package and split package from the custom base
 - [ ] Verify AUR dependency and provider resolution work against custom base
 - [ ] Verify list, list-updates, update, remove, and upgrade operations work with custom base
 - [ ] Verify aggregate commands (`upgrade all`, `list-updates all`) use custom base for their AUR branch
-- [ ] Verify elevated operations still use the invoking user's `AurUrl` setting
-- [ ] Verify `--aur-urls` overrides the persistent `AurUrl` setting per command
-- [ ] Switch back to official base (`shelly config set AurUrl https://aur.archlinux.org`) and verify checkout origin replacement safeguard
+- [ ] Verify elevated operations still use the system `AurUrls` setting
+- [ ] Verify `--aur-urls` overrides the persistent `AurUrls` setting per command
+- [ ] Switch back to official base (`shelly config set AurUrls https://aur.archlinux.org`) and verify checkout origin replacement safeguard
 
 ### Sandboxed AUR Builds (Landlock)
 Requires a kernel with Landlock enabled (check `cat /sys/kernel/security/lsm`).
@@ -886,3 +886,13 @@ click "Restart later" unless the session is sacrificial.
   sets those flags.
 - [ ] `-Dexclude-fwupd=true` builds without the Firmware page, settings row and
   deep-link target; default builds are unaffected.
+
+
+### Declarative package origins
+
+- [ ] Configure two AUR URLs in `AurUrls`, then repeat with a manifest-level `[alpm.aur] urls` list.
+- [ ] Mix string entries and `{ name = "...", from = "..." }` in grouped repo and AUR arrays.
+- [ ] Verify explicit `from` overrides `--aur-urls`; a missing pinned package must not fall back.
+- [ ] Check that an AUR VCS update check excludes packages assigned to another service.
+- [ ] Verify a pinned repository candidate is shown in `dec update list`, and used as a qualified target in the full upgrade.
+- [ ] Verify legacy `AurUrl` config data is migrated to an ordered array on write.

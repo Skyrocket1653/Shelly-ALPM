@@ -15,7 +15,7 @@ pub const json =
     \\  "AutoConfirmCacheClean": false,
     \\  "DisableCacheClean": false,
     \\  "CollapsePkgbuildDiff": true,
-    \\  "AurUrl": "https://aur.archlinux.org"
+    \\  "AurUrls": ["https://aur.archlinux.org"]
     \\}
     ;
 
