@@ -9,6 +9,7 @@ pub const AlpmPrune = struct {
     keep_unknown_foreign_packages: bool = false,
 };
 pub const Prune = struct { enabled: bool = false };
+pub const AppImagePrune = struct { enabled: bool = false, users: []const []const u8 = &.{} };
 pub const Pkgbuild = struct { paths: []const []const u8 = &.{} };
 pub const Alpm = struct {
     prune: AlpmPrune = .{},
@@ -18,7 +19,7 @@ pub const Alpm = struct {
     pkgbuild: ?Source = null,
 };
 pub const FlatpakSource = struct {
-    scope: []const u8,
+    users: []const []const u8 = &.{"system"},
     remote: []const u8,
     packages: []const []const u8,
     prune: ?bool = null,
@@ -29,6 +30,7 @@ pub const Flatpak = struct {
 };
 pub const AppImagePackage = struct {
     name: []const u8,
+    users: []const []const u8 = &.{"system"},
     source: ?[]const u8 = null,
     url: ?[]const u8 = null,
     github: ?[]const u8 = null,
@@ -36,14 +38,13 @@ pub const AppImagePackage = struct {
     sha256: ?[]const u8 = null,
 };
 pub const AppImage = struct {
-    prune: Prune = .{},
-    directory: []const u8 = "~/.local/bin",
+    prune: AppImagePrune = .{},
     packages: []const AppImagePackage = &.{},
 };
 pub const FlatpakPackage = struct {
     id: []const u8,
     remote: []const u8 = "flathub",
-    scope: []const u8 = "user",
+    users: []const []const u8 = &.{"system"},
 };
 pub const Group = struct {
     repo: []const []const u8 = &.{},
@@ -152,7 +153,13 @@ fn flatten(a: std.mem.Allocator, raw: Manifest) !Manifest {
         if (alpm.aur) |source| try aur.appendSlice(a, source.packages);
         if (alpm.pkgbuild) |source| try local.appendSlice(a, source.packages);
     }
-    if (raw.flatpak) |config| try flatpak.appendSlice(a, config.sources);
+    if (raw.flatpak) |config| for (config.sources) |group| {
+        try validateUsers(group.users);
+        for (group.users) |user| {
+            const target = canonicalUser(user);
+            try flatpak.append(a, .{ .users = try a.dupe([]const u8, &.{target}), .remote = group.remote, .packages = group.packages, .prune = group.prune });
+        }
+    };
     if (raw.appimage) |config| try images.appendSlice(a, config.packages);
     for (raw.groups) |group| {
         try repo.appendSlice(a, group.repo);
@@ -160,15 +167,19 @@ fn flatten(a: std.mem.Allocator, raw: Manifest) !Manifest {
         try local.appendSlice(a, group.pkgbuild);
         try images.appendSlice(a, group.appimage);
         for (group.flatpak) |pkg| {
-            for (flatpak.items) |*source| {
-                if (eql(source.scope, pkg.scope) and eql(source.remote, pkg.remote)) {
-                    const packages = try a.alloc([]const u8, source.packages.len + 1);
-                    @memcpy(packages[0..source.packages.len], source.packages);
-                    packages[packages.len - 1] = pkg.id;
-                    source.packages = packages;
-                    break;
-                }
-            } else try flatpak.append(a, .{ .scope = pkg.scope, .remote = pkg.remote, .packages = try a.dupe([]const u8, &.{pkg.id}) });
+            try validateUsers(pkg.users);
+            for (pkg.users) |user| {
+                const target = canonicalUser(user);
+                for (flatpak.items) |*source| {
+                    if (eql(source.users[0], target) and eql(source.remote, pkg.remote)) {
+                        const packages = try a.alloc([]const u8, source.packages.len + 1);
+                        @memcpy(packages[0..source.packages.len], source.packages);
+                        packages[packages.len - 1] = pkg.id;
+                        source.packages = packages;
+                        break;
+                    }
+                } else try flatpak.append(a, .{ .users = try a.dupe([]const u8, &.{target}), .remote = pkg.remote, .packages = try a.dupe([]const u8, &.{pkg.id}) });
+            }
         }
     }
     if (raw.alpm != null or repo.items.len + aur.items.len + local.items.len != 0) {
@@ -185,7 +196,16 @@ fn flatten(a: std.mem.Allocator, raw: Manifest) !Manifest {
     }
     if (raw.appimage != null or images.items.len != 0) {
         var config = raw.appimage orelse AppImage{};
-        config.packages = images.items;
+        var expanded: std.ArrayList(AppImagePackage) = .empty;
+        for (images.items) |package| {
+            try validateUsers(package.users);
+            for (package.users) |user| {
+                var copy = package;
+                copy.users = try a.dupe([]const u8, &.{canonicalUser(user)});
+                try expanded.append(a, copy);
+            }
+        }
+        config.packages = expanded.items;
         value.appimage = config;
     }
     return value;
@@ -228,6 +248,18 @@ fn validateNames(values: []const []const u8, qualified: bool) !void {
         for (values[0..index]) |previous| if (eql(packageName(previous), packageName(value))) return error.DuplicatePackage;
     }
 }
+pub fn canonicalUser(user: []const u8) []const u8 {
+    return if (eql(user, "root")) "system" else user;
+}
+
+fn validateUsers(users: []const []const u8) !void {
+    if (users.len == 0) return error.EmptyApplicationUsers;
+    for (users, 0..) |user, index| {
+        if (!token(user) or eql(user, "user")) return error.InvalidApplicationUser;
+        for (users[0..index]) |previous| if (eql(canonicalUser(previous), canonicalUser(user))) return error.DuplicateApplicationUser;
+    }
+}
+
 pub fn validate(manifest: Manifest) !void {
     if (manifest.alpm == null and manifest.flatpak == null and manifest.appimage == null) return error.EmptyManifest;
     if (manifest.alpm) |alpm| {
@@ -250,25 +282,26 @@ pub fn validate(manifest: Manifest) !void {
     }
     if (manifest.flatpak) |flatpak| {
         for (flatpak.sources, 0..) |group, index| {
-            if (!eql(group.scope, "user") and !eql(group.scope, "system")) return error.InvalidFlatpakScope;
+            try validateUsers(group.users);
             if (!token(group.remote)) return error.InvalidFlatpakRemote;
             try validateNames(group.packages, false);
             for (group.packages) |id| if (std.mem.count(u8, id, ".") < 2) return error.InvalidFlatpakId;
             for (flatpak.sources[0..index]) |previous| {
-                if (!eql(group.scope, previous.scope)) continue;
+                if (!eql(group.users[0], previous.users[0])) continue;
                 if (eql(group.remote, previous.remote)) return error.DuplicateFlatpakSource;
                 for (group.packages) |id| if (contains(previous.packages, id)) return error.ConflictingFlatpakOrigin;
             }
         }
     }
     if (manifest.appimage) |appimage| {
-        if (!std.fs.path.isAbsolute(appimage.directory) and !std.mem.startsWith(u8, appimage.directory, "~/")) return error.InvalidAppImageDirectory;
+        if (appimage.prune.users.len != 0) try validateUsers(appimage.prune.users);
         for (appimage.packages, 0..) |package, index| {
             if (!token(package.name)) return error.InvalidPackageName;
-            for (appimage.packages[0..index]) |previous| if (eql(previous.name, package.name)) return error.DuplicatePackage;
+            try validateUsers(package.users);
+            for (appimage.packages[0..index]) |previous| if (eql(previous.name, package.name) and eql(previous.users[0], package.users[0])) return error.DuplicatePackage;
             const count = @as(u8, @intFromBool(package.source != null)) + @as(u8, @intFromBool(package.url != null)) + @as(u8, @intFromBool(package.github != null));
             if (count != 1) return error.AppImageRequiresOneSource;
-            if (package.source) |source| if (!std.fs.path.isAbsolute(source) and !std.mem.startsWith(u8, source, "~/")) return error.InvalidAppImageSource;
+            if (package.source) |source| if (!std.fs.path.isAbsolute(source)) return error.InvalidAppImageSource;
             if (package.url) |url| if (!std.mem.startsWith(u8, url, "https://")) return error.InvalidAppImageUrl;
             if (package.github) |github| {
                 const slash = std.mem.indexOfScalar(u8, github, '/') orelse return error.InvalidGitHubRepository;
@@ -304,4 +337,21 @@ test "manifest rejects invalid or destructive empty declarations" {
     try std.testing.expectError(error.EmptyAlpmPrune, parse(a, "[alpm.prune]\nenabled=true"));
     try std.testing.expectError(error.DuplicatePackage, parse(a, "[[pkgs.a]]\nrepo=[\"demo\"]\n[[packages.b]]\naur=[\"demo\"]"));
     try std.testing.expectError(error.MissingPkgbuildPaths, parse(a, "[[pkgs.a]]\npkgbuild=[\"demo\"]"));
+}
+
+test "application users expand independently and canonicalize root to system" {
+    const a = std.testing.allocator;
+    const parsed = try parse(a, "[[pkgs.desktop]]\n" ++
+        "flatpak=[{id=\"org.example.App\",users=[\"root\",\"bluewy\",\"jason\"]}]\n" ++
+        "appimage=[{name=\"demo\",url=\"https://example.org/demo.AppImage\",users=[\"system\",\"bluewy\"]}]\n" ++
+        "[[pkgs.media]]\nflatpak=[{id=\"org.example.Other\",users=[\"bluewy\"]}]\n");
+    defer parsed.deinit();
+    const groups = parsed.value.flatpak.?.sources;
+    try std.testing.expectEqual(@as(usize, 3), groups.len);
+    try std.testing.expectEqualStrings("system", groups[0].users[0]);
+    try std.testing.expectEqualStrings("bluewy", groups[1].users[0]);
+    try std.testing.expectEqual(@as(usize, 2), groups[1].packages.len);
+    try std.testing.expectEqual(@as(usize, 2), parsed.value.appimage.?.packages.len);
+    try std.testing.expectError(error.DuplicateApplicationUser, parse(a, "[[pkgs.a]]\nflatpak=[{id=\"org.example.App\",users=[\"root\",\"system\"]}]"));
+    try std.testing.expectError(error.EmptyApplicationUsers, parse(a, "[[pkgs.a]]\nappimage=[{name=\"demo\",url=\"https://example.org/demo.AppImage\",users=[]}]"));
 }
