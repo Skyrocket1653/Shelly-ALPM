@@ -200,8 +200,8 @@ jobs:
             Shelly.Flatpak.Backend/zig-out/lib/libshelly-flatpak-backend.so.1
           useradd -m shelly-smoke
           runuser -u shelly-smoke -- Shelly.Cli.Zig/zig-out/bin/shelly --help >/dev/null
-          runuser -u shelly-smoke -- Shelly.Cli.Zig/zig-out/bin/shelly --version >/dev/null
-          runuser -u shelly-smoke -- Shelly.Cli.Zig/zig-out/bin/shelly utility --completions bash >/dev/null
+          runuser -u shelly-smoke -- Shelly.Cli.Zig/zig-out/bin/shelly version >/dev/null
+          runuser -u shelly-smoke -- Shelly.Cli.Zig/zig-out/bin/shelly utils completions bash >/dev/null
 
   gtk:
     needs: changes
@@ -332,7 +332,7 @@ jobs:
         run: |
           useradd -m shelly-test
           chown -R shelly-test "$GITHUB_WORKSPACE"
-          runuser -u shelly-test -- env HOME=/home/shelly-test PATH="$PATH" \
+          env SHELLY_TEST_SYSTEM_CONFIG=1 SHELLY_TEST_BUILD_USER=shelly-test \
             scripts/test-native-backends.sh '${{ matrix.libalpm }}' '${{ matrix.optimize }}' '${{ matrix.profile }}'
 
   rlpm:

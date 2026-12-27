@@ -66,9 +66,9 @@ package() {
 }
 PKGBUILD
 
-review_json=$("$shelly_bin" build --review-only --json "$fixture_dir/PKGBUILD")
+review_json=$("$shelly_bin" alpm build --review-only --json "$fixture_dir/PKGBUILD")
 review_digest=$(jq -er '.reviewDigest | select(test("^[0-9a-f]{64}$"))' <<<"$review_json")
-"$shelly_bin" build --isolated --sync-deps --no-confirm \
+"$shelly_bin" alpm build --isolated --sync-deps --no-confirm \
   --review-digest "$review_digest" --no-check --nosign \
   --package-destination "$fixture_dir" "$fixture_dir/PKGBUILD" \
   2>&1 | tee "$fixture_dir/build.log"

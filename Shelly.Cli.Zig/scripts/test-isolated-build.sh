@@ -211,7 +211,7 @@ shelly_rlpm_only=true
 if [[ $shelly_dynamic == *libalpm.so* ]]; then shelly_rlpm_only=false; fi
 printf 'shelly_rlpm_only=%s\n' "$shelly_rlpm_only" >>"$fixture_dir/PKGBUILD"
 
-review_json=$("$shelly_bin" build --review-only --json "$fixture_dir/PKGBUILD")
+review_json=$("$shelly_bin" alpm build --review-only --json "$fixture_dir/PKGBUILD")
 review_digest=$(jq -er '.reviewDigest | select(test("^[0-9a-f]{64}$"))' <<<"$review_json")
 jq -e '.relatedFiles[] | select(.name == "reviewed.txt" and .permissions == 432)' \
   <<<"$review_json" >/dev/null
@@ -223,7 +223,7 @@ for mask in 0022 0007 0027 0077; do
   printf '#!/usr/bin/env bash\nexec /usr/bin/sudo -n /bin/bash %q %q "$@"\n' \
     "$fixture_dir/root-wrapper" "$mask" >"$case_dir/elevator"
   chmod 0755 "$case_dir/elevator"
-  SHELLY_ELEVATOR="$case_dir/elevator" "$shelly_bin" build \
+  SHELLY_ELEVATOR="$case_dir/elevator" "$shelly_bin" alpm build \
     --isolated \
     --sync-deps \
     --review-digest "$review_digest" \

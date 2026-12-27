@@ -14,7 +14,7 @@ tests.
 
 ## Tray refresh after CLI updates (#1591)
 
-- [ ] With pending updates visible in the tray, run `shelly upgrade` in a terminal. After completion, verify the tray rechecks and updates its icon and package submenus without restarting it.
+- [ ] With pending updates visible in the tray, run `shelly all update run` in a terminal. After completion, verify the tray rechecks and updates its icon and package submenus without restarting it.
 - [ ] Repeat for individual `upgrade standard`, `upgrade aur`, `upgrade flatpak`, and `update` commands. Packages still awaiting updates should remain listed.
 - [ ] Run an update through `sudo` or the configured privilege elevator; verify the original user's tray refreshes.
 - [ ] Complete a CLI update while the tray is already checking. Verify it checks again after the in-progress check finishes.
@@ -287,20 +287,17 @@ the session for the duration.
 - [ ] `shelly --help` displays help information
 - [ ] `shelly version` shows correct version
 - [ ] Command syntax errors show helpful messages
-- [ ] Running `shelly` with no arguments still displays and confirms the combined upgrade plan
-- [ ] `shelly firefox` searches standard repositories and the AUR, while recognized commands and shortcodes retain their
-      normal behavior
-- [ ] Bare-value results count down toward `1`, with the closest match displayed last as `1` and selected by Enter
-- [ ] Entering `0` cancels SearchInstall without starting a transaction
-- [ ] Selecting a standard or AUR result enters the corresponding normal install workflow
+- [ ] Running `shelly` with no arguments displays help without starting a transaction
+- [ ] `shelly firefox` displays help without searching or installing.
+- [ ] Unknown options fail with a useful error; `--help` works at every command level.
 
 ### Package Operations
 
-- [ ] `shelly search <package>` returns results
-- [ ] `shelly install <package>` installs successfully
-- [ ] `shelly remove <package>` removes successfully
-- [ ] `shelly update` updates all packages
-- [ ] `shelly info <package>` shows package details
+- [ ] `shelly repo search <package>` returns results
+- [ ] `shelly repo install <package>` installs successfully
+- [ ] `shelly alpm uninstall <package>` removes successfully
+- [ ] `shelly all update run` updates all supported package sources
+- [ ] `shelly repo info <package>` shows package details
 
 ### Removal Confirmation (#1845)
 
@@ -497,8 +494,7 @@ package first); for bash and zsh use a clean shell, and regenerate
 - [ ] Root/sudo operations work correctly
 - [ ] Permission errors are handled gracefully
 - [ ] User is prompted for elevation when needed
-- [ ] With only a stale `~/.cache/Shelly/db/db.lck` present, `shelly utility
-  --repair-db` runs without an elevation prompt, reports both the configured
+- [ ] With only a stale `~/.cache/Shelly/db/db.lck` present, `shelly utils repair db` runs without an elevation prompt, reports both the configured
   database lock path and the cache lock path, removes the cache lock, and a
   following `shelly all update list` succeeds; a present system `db.lck` still elevates
 - [ ] `zig build --build-file Shelly.Cli.Zig/build.zig isolated-build-test`

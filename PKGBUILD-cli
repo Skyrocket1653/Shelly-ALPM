@@ -70,11 +70,11 @@ build() {
     -Doptimize=small)
 
   for shell in bash fish zsh; do
-    "${srcdir}/zig-out/bin/shelly" utility --completions "${shell}" \
+    "${srcdir}/zig-out/bin/shelly" utils completions "${shell}" \
       > "${srcdir}/shelly.${shell}"
   done
 
-  "${srcdir}/zig-out/bin/shelly" utility --docs | go-md2man > "${srcdir}/shelly.1"
+  "${srcdir}/zig-out/bin/shelly" utils docs | go-md2man > "${srcdir}/shelly.1"
   sed -i "s|^\\.TH .*|.TH \"SHELLY\" \"1\" \"\" \"Shelly CLI ${pkgver}\" \"Shelly CLI Manual\"|" "${srcdir}/shelly.1"
   printf '\n.SH AUTHORS\nSeafoam Labs.\n' >> "${srcdir}/shelly.1"
 }

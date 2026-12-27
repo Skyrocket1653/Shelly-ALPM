@@ -64,9 +64,9 @@ jobs:
           (cd Shelly.Cli.Zig && zig build test)
           install -Dm755 publish/build-cli/bin/shelly publish/shelly-cli/shelly
           # Generate completion scripts from the freshly built binary.
-          publish/shelly-cli/shelly utility --completions bash > publish/shelly-cli/shelly.bash
-          publish/shelly-cli/shelly utility --completions fish > publish/shelly-cli/shelly.fish
-          publish/shelly-cli/shelly utility --completions zsh  > publish/shelly-cli/_shelly
+          publish/shelly-cli/shelly utils completions bash > publish/shelly-cli/shelly.bash
+          publish/shelly-cli/shelly utils completions fish > publish/shelly-cli/shelly.fish
+          publish/shelly-cli/shelly utils completions zsh  > publish/shelly-cli/_shelly
           tar -czf publish/Shelly-CLI-linux-x64.tar.gz -C publish/shelly-cli .
 
       - name: Verify optional Flatpak boundary

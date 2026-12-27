@@ -140,10 +140,10 @@ build() {
   local shelly="${srcdir}/out-cli/bin/shelly"
 
   for shell in bash fish zsh; do
-    "${shelly}" utility --completions "${shell}" > "${srcdir}/shelly.${shell}"
+    "${shelly}" utils completions "${shell}" > "${srcdir}/shelly.${shell}"
   done
 
-  "${shelly}" utility --docs | go-md2man > "${srcdir}/shelly.1"
+  "${shelly}" utils docs | go-md2man > "${srcdir}/shelly.1"
   sed -i "s|^\\.TH .*|.TH \"SHELLY\" \"1\" \"\" \"Shelly ${pkgver}\" \"Shelly CLI Manual\"|" \
     "${srcdir}/shelly.1"
   printf '\n.SH AUTHORS\nSeafoam Labs.\n' >> "${srcdir}/shelly.1"

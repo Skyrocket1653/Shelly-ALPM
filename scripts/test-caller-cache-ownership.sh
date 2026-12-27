@@ -40,11 +40,11 @@ if [[ -n "$cli_binary" ]]; then
     env SUDO_USER=nobody \
         XDG_CACHE_HOME="$stage/user/cli cache" XDG_CONFIG_HOME="$stage/user/config" \
         XDG_DATA_HOME="$stage/user/data" XDG_STATE_HOME="$stage/user/state" \
-        "$cli_binary" --config "$stage/native.conf" backup --export --name caller > "$stage/backup-output"
+        "$cli_binary" utils backup export --config "$stage/native.conf" --name caller > "$stage/backup-output"
     test "$(stat -c %u "$stage/user/cli cache/Shelly/caller.toml")" = "$(id -u nobody)"
     env XDG_CACHE_HOME="$stage/root/.cache" XDG_CONFIG_HOME="$stage/root/config" \
         XDG_DATA_HOME="$stage/root/data" XDG_STATE_HOME="$stage/root/state" \
-        "$cli_binary" --config "$stage/native.conf" backup --export --name root > "$stage/root-output"
+        "$cli_binary" utils backup export --config "$stage/native.conf" --name root > "$stage/root-output"
     test "$(stat -c %u "$stage/root/.cache/Shelly/root.toml")" = 0
 fi
 test "$(stat -c %u "$stage/user/.cache")" = "$(id -u nobody)"

@@ -9,7 +9,26 @@ profile=${3:-pacman}
 case "$profile" in pacman|devario) ;; *) echo 'Expected pacman or devario path profile' >&2; exit 2;; esac
 case "$enabled" in auto|true|false) ;; *) echo 'Expected auto, true, or false' >&2; exit 2;; esac
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+system_config_created=false
+cleanup() {
+    if [[ "$system_config_created" == true ]]; then
+        rm -f /etc/shelly/config.toml /etc/shelly/config.json
+        rmdir /etc/shelly
+    fi
+    rm -rf "$stage"
+}
+trap cleanup EXIT
+# The deployed CLI intentionally uses administrator-owned configuration.
+# Only a disposable CI container may exercise writes to the real path.
+build_as=()
+if [[ ${SHELLY_TEST_SYSTEM_CONFIG:-0} == 1 ]]; then
+    [[ $EUID == 0 && ! -e /etc/shelly && ! -L /etc/shelly ]] ||
+        { echo 'System config integration requires root and an absent /etc/shelly in a disposable container.' >&2; exit 2; }
+    if [[ -n ${SHELLY_TEST_BUILD_USER:-} ]]; then
+        chown "$SHELLY_TEST_BUILD_USER" "$stage"
+        build_as=(runuser -u "$SHELLY_TEST_BUILD_USER" --)
+    fi
+fi
 # Probe native headers, linking, and runtime loading before choosing a variant.
 # Explicit false needs no libalpm tooling; explicit true remains a CI requirement.
 if [[ "$enabled" != false ]]; then
@@ -40,9 +59,9 @@ PROBE
     fi
 fi
 build_args=(-Dpath-profile="$profile" -Dlibalpm="$enabled" -Doptimize="$optimize" --summary all)
-(cd Shelly.PackageManager && zig build native-backend-test "${build_args[@]}")
-(cd Shelly.Cli.Zig && zig build test "${build_args[@]}")
-(cd Shelly.Cli.Zig && zig build --prefix "$stage/install" "${build_args[@]}")
+(cd Shelly.PackageManager && "${build_as[@]}" zig build native-backend-test "${build_args[@]}")
+(cd Shelly.Cli.Zig && "${build_as[@]}" zig build test "${build_args[@]}")
+(cd Shelly.Cli.Zig && "${build_as[@]}" zig build --prefix "$stage/install" "${build_args[@]}")
 # Keep all settings and output in this disposable stage.
 export XDG_CONFIG_HOME="$stage/config" XDG_CACHE_HOME="$stage/cache" XDG_DATA_HOME="$stage/data" XDG_STATE_HOME="$stage/state"
 unset SUDO_USER SUDO_UID DOAS_USER PKEXEC_UID
@@ -50,46 +69,62 @@ cli="$stage/install/bin/shelly"
 for name in shelly-rlpm-action-worker shelly-download-worker rlpm-worker-fixture; do
     test ! -e "$stage/install/bin/$name"
 done
-scripts/test-worker-modes.sh "$cli"
-default=rlpm
-if [[ "$enabled" == true ]]; then default=libalpm; fi
-[[ $("$cli" config get NativePackageBackend) == "$default" ]]
-"$cli" config set NativePackageBackend rlpm > /dev/null
-[[ $("$cli" config get NativePackageBackend) == rlpm ]]
-"$cli" --json config list > "$stage/config-list.json"
-"$cli" --ui-mode config list > "$stage/config-ui.txt"
+# Worker protocols must bypass ordinary configuration even when invalid.
+if [[ ${SHELLY_TEST_SYSTEM_CONFIG:-0} == 1 ]]; then
+    mkdir -m 755 /etc/shelly
+    system_config_created=true
+    printf '%s\n' 'native_package_backend = "invalid"' > /etc/shelly/config.toml
+    chmod 644 /etc/shelly/config.toml
+fi
+"${build_as[@]}" scripts/test-worker-modes.sh "$cli"
 "$cli" --help > "$stage/help"
 "$cli" version > /dev/null
-"$cli" utility --completions bash > "$stage/completions"
-if grep -Eq -- '--internal-(download-worker|rlpm-action-worker)' "$stage/help" "$stage/completions"; then
+"$cli" utils completions bash > "$stage/completions"
+"$cli" utils docs > "$stage/docs"
+if grep -Eq -- '--internal-(download-worker|rlpm-action-worker)' "$stage/help" "$stage/completions" "$stage/docs"; then
     echo 'Private worker modes appeared in public command documentation' >&2; exit 1
 fi
-if [[ "$enabled" == true ]]; then
-    "$cli" config set NativePackageBackend libalpm > /dev/null
-    [[ $("$cli" config get NativePackageBackend) == libalpm ]]
-else
-    if "$cli" config set NativePackageBackend libalpm > "$stage/error" 2>&1; then
-        echo 'RLPM-only build accepted libalpm' >&2; exit 1
+if [[ "$system_config_created" == true ]]; then
+    "$cli" config reset > /dev/null
+    default=rlpm
+    if [[ "$enabled" == true ]]; then default=libalpm; fi
+    [[ $("$cli" config get NativePackageBackend) == "$default" ]]
+    "$cli" config set NativePackageBackend rlpm > /dev/null
+    [[ $("$cli" config get NativePackageBackend) == rlpm ]]
+    [[ $("${build_as[@]}" "$cli" config get NativePackageBackend) == rlpm ]]
+    grep -Fxq 'native_package_backend = "rlpm"' /etc/shelly/config.toml
+    "$cli" config list --json > "$stage/config-list.json"
+    "$cli" config list --ui-mode > "$stage/config-ui.txt"
+    if [[ "$enabled" == true ]]; then
+        "$cli" config set NativePackageBackend libalpm > /dev/null
+        [[ $("$cli" config get NativePackageBackend) == libalpm ]]
+    else
+        if "$cli" config set NativePackageBackend libalpm > "$stage/error" 2>&1; then
+            echo 'RLPM-only build accepted libalpm' >&2; exit 1
+        fi
+        # A saved choice from a different build must remain visible and repairable.
+        printf '%s\n' 'native_package_backend = "libalpm"' > /etc/shelly/config.toml
+        [[ $("$cli" config get NativePackageBackend) == libalpm ]]
+        # Docs and completions skip the backend, so probe with a read-only command.
+        if "$cli" alpm query list > "$stage/error" 2>&1; then exit 1; fi
+        grep -q 'BackendUnavailable' "$stage/error"
     fi
-    # A saved choice from a different build must remain visible and repairable.
-    printf '%s\n' '{"NativePackageBackend":"libalpm"}' > "$XDG_CONFIG_HOME/shelly/config.json"
-    [[ $("$cli" config get NativePackageBackend) == libalpm ]]
-    # Docs and completions skip the backend, so probe with a read-only command.
-    if "$cli" list standard > "$stage/error" 2>&1; then exit 1; fi
-    grep -q 'BackendUnavailable' "$stage/error"
-fi
-for invalid in '"unknown"' '42' 'null'; do
-    printf '{"NativePackageBackend":%s}\n' "$invalid" > "$XDG_CONFIG_HOME/shelly/config.json"
-    if "$cli" list standard > "$stage/error" 2>&1; then exit 1; fi
+    printf '%s\n' 'native_package_backend = "unknown"' > /etc/shelly/config.toml
+    if "$cli" alpm query list > "$stage/error" 2>&1; then exit 1; fi
     grep -q 'InvalidBackend' "$stage/error"
     "$cli" config set NativePackageBackend rlpm > /dev/null
     [[ $("$cli" config get NativePackageBackend) == rlpm ]]
-done
-"$cli" config reset > /dev/null
-[[ $("$cli" config get NativePackageBackend) == "$default" ]]
-# An existing configuration that omits the setting uses the compiled default.
-printf '%s\n' '{}' > "$XDG_CONFIG_HOME/shelly/config.json"
-[[ $("$cli" config get NativePackageBackend) == "$default" ]]
+    # Invalid TOML types must not be silently accepted; reset can recover.
+    printf '%s\n' 'native_package_backend = 42' > /etc/shelly/config.toml
+    if "$cli" alpm query list > "$stage/error" 2>&1; then exit 1; fi
+    "$cli" config reset > /dev/null
+    [[ $("$cli" config get NativePackageBackend) == "$default" ]]
+    # Omitted settings use the compiled default.
+    : > /etc/shelly/config.toml
+    [[ $("$cli" config get NativePackageBackend) == "$default" ]]
+else
+    echo 'Skipping deployed system-config writes; enable only in a disposable root CI container.'
+fi
 for executable in "$cli"; do
     test -x "$executable"
     readelf -d "$executable" > "$stage/dynamic"

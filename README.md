@@ -164,10 +164,9 @@ To skip AppImage update checks and upgrades during `shelly all update run`:
 shelly config set DisableAppImageUpdateCheck true
 ```
 
-This also applies to combined-upgrade aliases, including bare `shelly` and
-`shelly all update run`. The setting defaults to `false`; restore AppImage checks with
+This applies to `shelly all update run`. Bare `shelly` displays help. The setting defaults to `false`; restore AppImage checks with
 `shelly config set DisableAppImageUpdateCheck false`. Explicit
-`shelly appimage update run` and `shelly list-updates` checks remain available.
+`shelly appimage update run` and `shelly all update list` checks remain available.
 The one-time `shelly all update run --no-appimage` flag also skips AppImages.
 
 ## Flatpak checks during combined upgrades
@@ -178,10 +177,9 @@ To skip Flatpak update checks and upgrades during `shelly all update run`:
 shelly config set DisableFlatpakUpdateCheck true
 ```
 
-This also applies to combined-upgrade aliases, including bare `shelly` and
-`shelly all update run`. The setting defaults to `false`; restore Flatpak checks with
+This applies to `shelly all update run`. Bare `shelly` displays help. The setting defaults to `false`; restore Flatpak checks with
 `shelly config set DisableFlatpakUpdateCheck false`. Explicit
-`shelly flatpak update run` and `shelly list-updates` checks remain available.
+`shelly flatpak update run` and `shelly all update list` checks remain available.
 The one-time `shelly all update run --no-flatpak` flag also skips Flatpak.
 This preference can be used together with `DisableAppImageUpdateCheck`.
 
@@ -407,7 +405,7 @@ shelly alpm build --makesrcinfo --reviewed PKGBUILD > .SRCINFO
 Update source checksums and the adjacent `.SRCINFO` together:
 
 ```bash
-shelly alpm build PKGBUILD --updpkgsums --reviewed
+shelly alpm build PKGBUILD --updpkgsums --reviewed --redownload
 ```
 
 The path defaults to `./PKGBUILD`. Shelly downloads missing sources, preserves

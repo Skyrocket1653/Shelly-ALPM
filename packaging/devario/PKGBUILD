@@ -246,9 +246,9 @@ build() {
     # Enforce the news policy even when package check() is skipped.
     _check_arch_news_disabled "${shelly}" || return 1
     for shell in bash fish zsh; do
-      "${shelly}" utility --completions "${shell}" > "${srcdir}/shelly.${shell}" || return 1
+      "${shelly}" utils completions "${shell}" > "${srcdir}/shelly.${shell}" || return 1
     done
-    "${shelly}" utility --docs | go-md2man > "${srcdir}/shelly.1"
+    "${shelly}" utils docs | go-md2man > "${srcdir}/shelly.1"
   ) || return 1
   sed -i "s|^\\.TH .*|.TH \"SHELLY\" \"1\" \"\" \"Shelly ${pkgver}\" \"Shelly CLI Manual\"|" \
     "${srcdir}/shelly.1"

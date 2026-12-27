@@ -21,7 +21,7 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: Which platform are you running Shelly on? (Check ~/.config/shelly/config.json NativePackageBackend if you are unsure)
+      description: Which platform are you running Shelly on? (Check /etc/shelly/config.toml native_package_backend if you are unsure)
       options:
         - Arch-based with libalpm
         - Arch-based with RLPM 

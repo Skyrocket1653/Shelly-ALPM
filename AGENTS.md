@@ -6,5 +6,5 @@
 # Packaging preferences
 
 - Use Shelly to generate `.SRCINFO` from PKGBUILDs. Shelly is available in this environment even when `makepkg` is not.
-- Use `shelly build <PKGBUILD-path> --makesrcinfo`, which emits SRCINFO on standard output. Capture the output and replace the intended `.SRCINFO` only after the command succeeds.
+- Use `shelly alpm build <PKGBUILD-path> --makesrcinfo`, which emits SRCINFO on standard output. Capture the output and replace the intended `.SRCINFO` only after the command succeeds.
 - Prefer Shelly's metadata generator over manually reconstructing `.SRCINFO`. Preserve the intended `SHELLY_LIBALPM` setting; the root PKGBUILD defaults to `true`.

@@ -76,7 +76,7 @@ run_case() {
   local case_dir="$fixture_dir/$signal"
   local status nspawn_pid nspawn_args root_path operation_path
   mkdir "$case_dir" "$case_dir/packages"
-  SHELLY_ELEVATOR="$test_elevator" "$shelly_bin" build \
+  SHELLY_ELEVATOR="$test_elevator" "$shelly_bin" alpm build \
     --isolated \
     --nosign \
     --no-confirm \

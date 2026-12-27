@@ -328,6 +328,12 @@ scripts/test-native-backends.sh                  # auto, Debug
 scripts/test-native-backends.sh auto ReleaseSafe
 ```
 
+The matrix always verifies the private worker and ELF boundaries. Only in a
+disposable root CI container without an existing /etc/shelly, set
+SHELLY_TEST_SYSTEM_CONFIG=1 to exercise deployed system configuration writes;
+normal invocations never modify the host policy.
+
+
 When libalpm is unavailable it prints a `SKIP` message for the libalpm-specific
 checks and continues with the complete RLPM-only variant. Explicit `false`
 bypasses detection. Explicit `true` requires libalpm and fails if it is missing,

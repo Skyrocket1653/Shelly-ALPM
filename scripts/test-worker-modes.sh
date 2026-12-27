@@ -8,7 +8,8 @@ install -m755 "$cli" "$stage/shelly"
 cli="$stage/shelly"
 export XDG_CONFIG_HOME="$stage/config" XDG_CACHE_HOME="$stage/cache" XDG_DATA_HOME="$stage/data" XDG_STATE_HOME="$stage/state"
 unset SUDO_USER SUDO_UID DOAS_USER PKEXEC_UID
-# Invalid normal configuration must be irrelevant to either private entry point.
+# Legacy per-user configuration must be irrelevant to either private entry point.
+# The native-backend CI also runs this with invalid system TOML.
 mkdir -p "$XDG_CONFIG_HOME/shelly"
 printf '%s\n' '{"NativePackageBackend":"invalid"}' > "$XDG_CONFIG_HOME/shelly/config.json"
 

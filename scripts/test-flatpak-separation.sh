@@ -71,6 +71,6 @@ zig_common=(
 
 "${build_root}/cli/bin/shelly" --help >/dev/null
 "${build_root}/cli/bin/shelly" version >/dev/null
-"${build_root}/cli/bin/shelly" utility --completions bash >/dev/null
+"${build_root}/cli/bin/shelly" utils completions bash >/dev/null
 
 echo "Flatpak separation build and core-only smoke tests passed."
