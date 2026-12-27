@@ -1,3 +1,4 @@
+const force = @import("force_options.zig");
 const std = @import("std");
 const pm = @import("PackageManager");
 const parser = @import("../cli/parser.zig");
@@ -17,7 +18,7 @@ const Receipt = struct {
     install_date: ?i64,
     revisions: []const Revision,
 };
-pub const Recipe = struct { name: []const u8, path: []const u8 };
+pub const Recipe = struct { name: []const u8, path: []const u8, force_clean: bool = false, force_download: bool = false };
 pub const Index = std.StringHashMap(Recipe);
 const cwd = std.Io.Dir.cwd;
 
@@ -320,6 +321,10 @@ pub fn buildOverrides(context: *runtime.RuntimeContext, invocation: *const parse
 pub fn localBuildOverrides(context: *runtime.RuntimeContext, invocation: *const parser.Invocation) ![]const []const u8 {
     var flags: std.ArrayList([]const u8) = .empty;
     try flags.appendSlice(context.allocator, try buildOverrides(context, invocation));
+    for (invocation.options) |option| {
+        if ((eql(option.name, "--clean-build") or eql(option.name, "--redownload")) and eql(option.value orelse "true", "true"))
+            try flags.append(context.allocator, option.name);
+    }
     if (has(invocation, "--prefer-repo-deps")) try flags.append(context.allocator, "--prefer-repo-deps");
     for (invocation.options) |option| if (eql(option.name, "--compression-level")) {
         const level = option.value orelse return error.InvalidCompressionLevel;
@@ -359,7 +364,12 @@ pub fn stageRecipe(context: *runtime.RuntimeContext, source: []const u8, environ
 }
 
 pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: bool, no_check: bool, reviewed: bool, aur_url: ?[]const u8, overrides: []const []const u8) !void {
+    return installGroup(context, &.{recipe}, no_confirm, no_check, reviewed, aur_url, overrides);
+}
+
+fn installGroup(context: *runtime.RuntimeContext, recipes: []const Recipe, no_confirm: bool, no_check: bool, reviewed: bool, aur_url: ?[]const u8, overrides: []const []const u8) !void {
     const a = context.allocator;
+    const recipe = recipes[0];
     if (!elevation.isRoot()) return error.ElevationRequired;
     var environment = try managed.Environment.init(a, context.io, context.environ);
     defer environment.deinit(a);
@@ -368,7 +378,8 @@ pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: boo
     const root = try cwd().realPathFileAlloc(context.io, configured_root, a);
     const source = std.fs.path.dirname(recipe.path).?;
     if (eql(root, source) or (std.mem.startsWith(u8, root, source) and root[source.len] == '/')) return error.CacheInsideRecipe;
-    const previous = try installedInfo(context, recipe.name);
+    const previous = try a.alloc(?Installed, recipes.len);
+    for (recipes, previous) |member, *old| old.* = try installedInfo(context, member.name);
     var recipe_hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(recipe.path, &recipe_hash, .{});
     const source_cache = try std.fs.path.join(a, &.{ managed.home, "sources", &std.fmt.bytesToHex(recipe_hash, .lower) });
@@ -389,7 +400,8 @@ pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: boo
     };
     const staged = try std.fs.path.join(a, &.{ stage, "PKGBUILD" });
     var args: std.ArrayList([]const u8) = .empty;
-    try args.appendSlice(a, &.{ "build", "--install", "--sync-deps", "--record-vcs", "--local-source-cache", source_cache, "--package", recipe.name });
+    try args.appendSlice(a, &.{ "build", "--install", "--sync-deps", "--record-vcs", "--local-source-cache", source_cache });
+    for (recipes) |member| try args.appendSlice(a, &.{ "--package", member.name });
     if (no_confirm) try args.append(a, "--no-confirm");
     if (no_check) try args.append(a, "--no-check");
     if (reviewed) try args.append(a, "--reviewed");
@@ -414,16 +426,19 @@ pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: boo
         }
         if (try context.dispatch(&invocation.dispatch) != 0) return error.LocalBuildFailed;
     }
-    const installed = (try installedInfo(context, recipe.name)) orelse return error.LocalInstallationIncomplete;
-    // The interactive native installer can return zero after cancellation.
-    // Do not advance the receipt unless the installed record really changed.
-    if (previous) |old| if (old.same(installed)) return error.LocalInstallationNotConfirmed;
     var revision_dir = try cwd().openDir(context.io, stage, .{ .follow_symlinks = false });
     defer revision_dir.close(context.io);
     const data = (try managed.readRegular(a, context.io, revision_dir, ".shelly-vcs.json", .limited(1024 * 1024))).bytes;
     const revisions = try std.json.parseFromSlice([]const Revision, a, data, .{ .allocate = .alloc_always });
-    const record = Receipt{ .recipe = recipe.path, .fingerprint = fingerprint, .version = installed.version, .build_date = installed.build_date, .install_date = installed.install_date, .revisions = revisions.value };
-    try atomicWrite(context, try receiptPath(context, recipe.name), try std.json.Stringify.valueAlloc(a, record, .{}));
+    const records = try a.alloc(Receipt, recipes.len);
+    for (recipes, previous, records) |member, prior, *record| {
+        const installed = (try installedInfo(context, member.name)) orelse return error.LocalInstallationIncomplete;
+        // An interactive native installer can return zero after cancellation.
+        if (prior) |old| if (old.same(installed)) return error.LocalInstallationNotConfirmed;
+        record.* = .{ .recipe = member.path, .fingerprint = fingerprint, .version = installed.version, .build_date = installed.build_date, .install_date = installed.install_date, .revisions = revisions.value };
+    }
+    for (recipes, records) |member, record|
+        try atomicWrite(context, try receiptPath(context, member.name), try std.json.Stringify.valueAlloc(a, record, .{}));
     completed = true;
 }
 
@@ -437,35 +452,59 @@ pub fn installSelected(context: *runtime.RuntimeContext, recipes: []const Recipe
             if (eql(existing.name, recipe.name)) break;
         } else try pending.append(a, recipe);
     }
-    var order: std.ArrayList(Recipe) = .empty;
+    var order: std.ArrayList([]const Recipe) = .empty;
     while (pending.items.len != 0) {
-        var ready: ?usize = null;
-        for (pending.items, 0..) |recipe, index| {
-            const reader = pm.pkgbuild.Parser{ .allocator = a, .io = context.io, .selected_package_name = recipe.name };
-            var metadata = try reader.parser(recipe.path);
-            defer metadata.deinit(a);
-            const sets = [_]?[]const pm.pkgbuild.parser.parsed_dep{
-                metadata.parsed_depends,      metadata.parsed_global_depends,
-                metadata.parsed_make_depends, if (no_check) null else metadata.parsed_check_depends,
-            };
+        var ready: ?[]const u8 = null;
+        for (pending.items) |recipe| {
             var blocked = false;
-            for (sets) |set| for (set orelse &.{}) |dependency| {
-                for (pending.items) |other| {
-                    if (!eql(other.name, recipe.name) and eql(other.name, dependency.name)) {
-                        blocked = true;
-                        break;
+            for (pending.items) |member| {
+                if (!eql(member.path, recipe.path)) continue;
+                const reader = pm.pkgbuild.Parser{ .allocator = a, .io = context.io, .selected_package_name = member.name };
+                var metadata = try reader.parser(member.path);
+                defer metadata.deinit(a);
+                const sets = [_]?[]const pm.pkgbuild.parser.parsed_dep{
+                    metadata.parsed_depends, metadata.parsed_global_depends,
+                    metadata.parsed_make_depends, if (no_check) null else metadata.parsed_check_depends,
+                };
+                for (sets) |set| for (set orelse &.{}) |dependency| {
+                    for (pending.items) |other| {
+                        if (!eql(other.path, recipe.path) and eql(other.name, dependency.name)) {
+                            blocked = true;
+                            break;
+                        }
                     }
-                }
-            };
+                };
+                if (blocked) break;
+            }
             if (!blocked) {
-                ready = index;
+                ready = recipe.path;
                 break;
             }
         }
-        const index = ready orelse return error.LocalDependencyCycle;
-        try order.append(a, pending.orderedRemove(index));
+        const path = ready orelse return error.LocalDependencyCycle;
+        var group: std.ArrayList(Recipe) = .empty;
+        var index: usize = 0;
+        while (index < pending.items.len) {
+            if (eql(pending.items[index].path, path))
+                try group.append(a, pending.orderedRemove(index))
+            else
+                index += 1;
+        }
+        try order.append(a, try group.toOwnedSlice(a));
     }
-    for (order.items) |recipe| try install(context, recipe, no_confirm, no_check, reviewed, aur_url, overrides);
+    for (order.items) |group| {
+        var flags: std.ArrayList([]const u8) = .empty;
+        try flags.appendSlice(a, overrides);
+        for (group) |member| if (member.force_clean) {
+            try flags.append(a, "--clean-build");
+            break;
+        };
+        for (group) |member| if (member.force_download) {
+            try flags.append(a, "--redownload");
+            break;
+        };
+        try installGroup(context, group, no_confirm, no_check, reviewed, aur_url, flags.items);
+    }
 }
 
 pub const UpdateState = enum { not_installed, current, update_available, unknown, untracked, held_or_ignored, repository_package, devel_skipped };
@@ -587,6 +626,8 @@ pub const UpdateRow = struct {
     path: []const u8,
     state: UpdateState,
     detail: []const u8 = "",
+    force_clean: bool = false,
+    force_download: bool = false,
 };
 
 /// An omitted selection checks every registered recipe; an explicit selection
@@ -616,6 +657,31 @@ pub fn registeredIndex(context: *runtime.RuntimeContext) !Index {
     return discover(context, paths, try std.process.currentPathAlloc(context.io, context.allocator));
 }
 
+/// Mark only installed, eligible local packages. Never override holds or
+/// turn a missing manifest declaration into an installation during update.
+pub fn forceRows(context: *runtime.RuntimeContext, rows: []UpdateRow, requests: []const force.Request, strict: bool) !void {
+    for (requests) |request| {
+        const row = for (rows) |*candidate| {
+            if (eql(candidate.name, request.name)) break candidate;
+        } else {
+            if (strict) return force.reject(context, request, "not an installed local package in the selection");
+            continue;
+        };
+        if (request.kind == .reinstall) return force.reject(context, request, "local recipes require --rebuild");
+        switch (row.state) {
+            .not_installed, .held_or_ignored, .repository_package => return force.reject(context, request, "package is missing, protected, or provided by a repository"),
+            else => {},
+        }
+        row.state = .update_available;
+        row.detail = "Explicit rebuild";
+        if (request.kind == .clean_build) row.force_clean = true;
+        if (request.kind == .redownload) row.force_download = true;
+        if (row.force_download and row.force_clean) row.detail = "Fresh build and fresh sources"
+        else if (row.force_download) row.detail = "Rebuild with fresh sources"
+        else if (row.force_clean) row.detail = "Fresh build directory";
+    }
+}
+
 pub fn shouldUpdate(row: UpdateRow, rebuild_untracked: bool) bool {
     return row.state == .update_available or (rebuild_untracked and row.state == .untracked);
 }
@@ -628,7 +694,7 @@ pub fn hasUpdates(rows: []const UpdateRow, rebuild_untracked: bool) bool {
 pub fn applyUpdates(context: *runtime.RuntimeContext, rows: []const UpdateRow, rebuild_untracked: bool, no_confirm: bool, no_check: bool, reviewed: bool, aur_url: ?[]const u8, overrides: []const []const u8) !void {
     var targets: std.ArrayList(Recipe) = .empty;
     for (rows) |row| if (shouldUpdate(row, rebuild_untracked))
-        try targets.append(context.allocator, .{ .name = row.name, .path = row.path });
+        try targets.append(context.allocator, .{ .name = row.name, .path = row.path, .force_clean = row.force_clean, .force_download = row.force_download });
     try installSelected(context, targets.items, no_confirm, no_check, reviewed, aur_url, overrides);
 }
 
@@ -725,7 +791,8 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
         try installSelected(context, targets.items, invocation.globals.no_confirm, has(invocation, "--no-check"), has(invocation, "--reviewed"), aur_url, try localBuildOverrides(context, invocation));
         return;
     }
-    const rows = try collectUpdates(context, &index, null, has(invocation, "--no-devel"));
+    const rows = try a.dupe(UpdateRow, try collectUpdates(context, &index, null, has(invocation, "--no-devel")));
+    try forceRows(context, rows, try force.requests(a, invocation), true);
     if (invocation.globals.json) {
         try context.stdout.print("{s}\n", .{try std.json.Stringify.valueAlloc(a, rows, .{})});
     } else try writeUpdates(context, rows);

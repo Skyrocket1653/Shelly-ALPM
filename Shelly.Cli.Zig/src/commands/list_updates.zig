@@ -1,3 +1,4 @@
+const force = @import("force_options.zig");
 const std = @import("std");
 const diagnostics = @import("diagnostics");
 const PackageManager = @import("PackageManager");
@@ -181,6 +182,62 @@ fn dispatchWithRunner(
     return try executeWithRunner(context, invocation, backend, runner);
 }
 
+fn addForcedRows(context: *runtime.RuntimeContext, result: *Result, requests: []const force.Request, local_index: ?*const local_pkgbuild.Index) !void {
+    const a = context.allocator;
+    switch (result.*) {
+        .aur => |*set| {
+            for (requests) |request| {
+                if (request.kind == .reinstall) continue;
+                if (local_index) |index| if (index.contains(request.name)) continue;
+                const version = try force.nativeVersion(context, request, true);
+                for (set.items) |row| {
+                    if (std.mem.eql(u8, row.name, request.name)) break;
+                } else {
+                    if (set.arena == null) {
+                        const arena = try a.create(std.heap.ArenaAllocator);
+                        arena.* = .init(a);
+                        set.arena = arena;
+                    }
+                    const storage = set.arena.?.allocator();
+                    var items: std.ArrayList(AurUpdate) = .empty;
+                    try items.appendSlice(storage, set.items);
+                    try items.append(storage, .{
+                        .name = try storage.dupe(u8, request.name), .version = try storage.dupe(u8, version),
+                        .new_version = "", .download_size = 0, .url = "", .package_base = "",
+                        .description = "Explicit rebuild requested",
+                    });
+                    set.items = items.items;
+                }
+            }
+        },
+        .standard => |*set| {
+            for (requests) |request| {
+                if (request.kind != .reinstall) continue;
+                const version = try force.nativeVersion(context, request, false);
+                for (set.items) |row| {
+                    if (std.mem.eql(u8, row.name, request.name)) break;
+                } else {
+                    if (set.arena == null) {
+                        const arena = try a.create(std.heap.ArenaAllocator);
+                        arena.* = .init(a);
+                        set.arena = arena;
+                    }
+                    const storage = set.arena.?.allocator();
+                    var items: std.ArrayList(StandardUpdate) = .empty;
+                    try items.appendSlice(storage, set.items);
+                    try items.append(storage, .{
+                        .old_name = try storage.dupe(u8, request.name), .name = try storage.dupe(u8, request.name), .current_version = try storage.dupe(u8, version), .new_version = "",
+                        .download_size = 0, .size_difference = 0, .description = "Explicit reinstall requested", .url = "", .repository = "",
+                        .installed_size = 0, .depends = &.{}, .optional_depends = &.{}, .licenses = &.{}, .provides = &.{}, .conflicts = &.{}, .groups = &.{},
+                    });
+                    set.items = items.items;
+                }
+            }
+        },
+        else => {},
+    }
+}
+
 fn executeWithRunner(
     context: *runtime.RuntimeContext,
     invocation: *const parser.Invocation,
@@ -196,6 +253,8 @@ fn executeWithRunner(
         return 1;
     };
     defer result.deinit(context.allocator);
+    const requests = try force.requests(context.allocator, invocation);
+    try addForcedRows(context, &result, requests, null);
 
     if (invocation.globals.ui_mode) {
         var payload = std.Io.Writer.Allocating.init(context.allocator);
@@ -228,10 +287,22 @@ fn executeAllWithRunner(
     var local_index = local_pkgbuild.Index.init(context.allocator);
     defer local_index.deinit();
     var local_rows: ?[]const local_pkgbuild.UpdateRow = null;
+    const requests = try force.requests(context.allocator, invocation);
     if (local_pkgbuild.isPublicAll(invocation, "list")) {
         if (parser.backendSelected(invocation, "pkgbuild") or parser.backendSelected(invocation, "aur")) local_index = try local_pkgbuild.registeredIndex(context);
-        if (parser.backendSelected(invocation, "pkgbuild") and !optionEnabled(invocation, "--no-pkgbuild"))
-            local_rows = try local_pkgbuild.collectUpdates(context, &local_index, null, checkOptions(invocation).no_devel);
+        if (parser.backendSelected(invocation, "pkgbuild") and !optionEnabled(invocation, "--no-pkgbuild")) {
+            const mutable = try context.allocator.dupe(local_pkgbuild.UpdateRow, try local_pkgbuild.collectUpdates(context, &local_index, null, checkOptions(invocation).no_devel));
+            try local_pkgbuild.forceRows(context, mutable, requests, false);
+            local_rows = mutable;
+        }
+        for (requests) |request| {
+            if (local_index.contains(request.name)) {
+                if (request.kind == .reinstall or local_rows == null) return force.reject(context, request, "choose pkgbuild and a build action");
+                for (local_rows.?) |row| {
+                    if (std.mem.eql(u8, row.name, request.name)) break;
+                } else return force.reject(context, request, "local package not installed");
+            } else if (!parser.backendSelected(invocation, if (request.kind == .reinstall) "repo" else "aur")) return force.reject(context, request, "backend not selected");
+        }
     }
 
     var failed = false;
@@ -265,6 +336,10 @@ fn executeAllWithRunner(
                 try filtered.append(result.aur.arena.?.allocator(), update);
             result.aur.items = filtered.items;
         }
+        addForcedRows(context, &result, requests, &local_index) catch |err| {
+            result.deinit(context.allocator);
+            return err;
+        };
         results.append(context.allocator, result) catch |err| {
             result.deinit(context.allocator);
             return err;
@@ -577,7 +652,7 @@ fn writeStandardPlain(context: *runtime.RuntimeContext, updates: []const Standar
         const cells = try allocator.alloc([]const u8, 5);
         cells[0] = try standardPackageLabel(allocator, update.old_name, update.name);
         cells[1] = update.current_version;
-        cells[2] = update.new_version;
+        cells[2] = if (update.new_version.len == 0 and std.mem.eql(u8, update.description, "Explicit reinstall requested")) "Forced reinstall" else update.new_version;
         cells[3] = try formatSize(allocator, size_display, update.download_size);
         cells[4] = try formatSize(allocator, size_display, update.size_difference);
         row.* = cells;

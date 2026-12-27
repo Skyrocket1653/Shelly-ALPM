@@ -1,3 +1,4 @@
+const force = @import("force_options.zig");
 const std = @import("std");
 const pm = @import("PackageManager");
 const schema = @import("system_manifest.zig");
@@ -302,6 +303,59 @@ fn collectRepoPins(context: *runtime.RuntimeContext, packages: []const schema.Pa
     return count;
 }
 
+// Resolve every forced name before planning or applying any mutation.
+fn validateForceRequests(context: *runtime.RuntimeContext, invocation: *const parser.Invocation, manifest: schema.Manifest, requests: []const force.Request) !void {
+    const a = context.allocator;
+    for (requests) |request| {
+        var backend: ?Backend = null;
+        if (manifest.alpm) |alpm| {
+            if (alpm.pkgbuild) |source| if (contains(source.packages, request.name)) {
+                backend = .pkgbuild;
+            };
+            if (alpm.repo) |source| for (source.packages) |package| if (eql(package.name, request.name)) {
+                backend = .repo;
+                break;
+            };
+            if (alpm.aur) |source| for (source.packages) |package| if (eql(package.name, request.name)) {
+                backend = .aur;
+                break;
+            };
+            if (backend != null and contains(alpm.ignore, request.name)) return force.reject(context, request, "protected by manifest ignore");
+        }
+        if (manifest.flatpak) |config| for (config.sources) |group| if (contains(group.packages, request.name)) {
+            if (backend != null and backend.? != .flatpak) return force.reject(context, request, "ambiguous backend");
+            backend = .flatpak;
+        };
+        if (manifest.appimage) |config| for (config.packages) |package| if (eql(package.name, request.name)) {
+            if (backend != null and backend.? != .appimage) return force.reject(context, request, "ambiguous backend");
+            backend = .appimage;
+        };
+        const target = backend orelse return force.reject(context, request, "package is not declared");
+        if (!selected(invocation, @tagName(target))) return force.reject(context, request, "backend is not selected");
+        switch (target) {
+            .repo, .flatpak => if (request.kind != .reinstall) return force.reject(context, request, "use --reinstall for this backend"),
+            .aur, .pkgbuild => if (request.kind == .reinstall) return force.reject(context, request, "use --rebuild for buildable packages"),
+            .appimage => if (request.kind != .reinstall and request.kind != .redownload) return force.reject(context, request, "use --reinstall or --redownload for AppImage"),
+            .alpm => unreachable,
+        }
+        if (target == .repo or target == .aur or target == .pkgbuild) {
+            const manager = try pm.Manager.init(a, context.environ, .{ .config_path = context.config_path, .use_root = false });
+            defer manager.deinit();
+            var held = try manager.get_held_packages();
+            defer held.deinit(a);
+            var ignored = try manager.get_ignored_packages();
+            defer ignored.deinit(a);
+            for (held.items) |name| if (eql(name, request.name)) return force.reject(context, request, "held package");
+            for (ignored.items) |name| if (eql(name, request.name)) return force.reject(context, request, "ignored package");
+            var installed = (try manager.get_single_installed_package(try a.dupeSentinel(u8, request.name, 0))) orelse return force.reject(context, request, "not installed; use dec rebuild");
+            defer installed.deinit(a);
+            const foreign = try manager.get_foreign_packages();
+            defer pm.Manager.OwnedPackage.deinitSlice(a, foreign);
+            if ((target != .repo) != isForeign(foreign, request.name)) return force.reject(context, request, "installed package does not match declared native backend");
+        }
+    }
+}
+
 fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.Invocation, manifest: schema.Manifest, local_index: *const local_pkgbuild.Index, run: bool) !u8 {
     const a = context.allocator;
     const check = list_updates.CheckOptions{
@@ -309,11 +363,17 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
         .aur_url = if (manifest.alpm != null and anyAlpm(invocation)) try effectiveAurUrls(context, invocation, manifest.alpm) else null,
     };
     const rebuild_untracked = enabled(invocation, "--rebuild-untracked");
+    const requests = try force.requests(a, invocation);
+    try validateForceRequests(context, invocation, manifest, requests);
     var rows: std.ArrayList(UpdateRow) = .empty;
     var native: ?list_updates.Result = null;
     defer if (native) |*result| result.deinit(a);
     var local_rows: []const local_pkgbuild.UpdateRow = &.{};
     var aur_targets: std.ArrayList(AurGroup) = .empty;
+    var forced_aur: std.ArrayList(schema.Package) = .empty;
+    const ForcedFlatpak = struct { target: []const u8, ref: FlatpakRef };
+    var forced_flatpak: std.ArrayList(ForcedFlatpak) = .empty;
+    var forced_images: std.ArrayList(schema.AppImagePackage) = .empty;
     var repo_pins: std.ArrayList([]const u8) = .empty;
     var flatpak_targets: std.ArrayList(FlatpakUpdate) = .empty;
     var image_targets: std.ArrayList(ImageUpdate) = .empty;
@@ -325,7 +385,11 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
 
     if (anyAlpm(invocation)) if (manifest.alpm) |alpm| {
         const declared_local = if (alpm.pkgbuild) |source| source.packages else &.{};
-        if (selected(invocation, "pkgbuild")) local_rows = try local_pkgbuild.collectUpdates(context, local_index, declared_local, check.no_devel);
+        if (selected(invocation, "pkgbuild")) {
+            const mutable = try a.dupe(local_pkgbuild.UpdateRow, try local_pkgbuild.collectUpdates(context, local_index, declared_local, check.no_devel));
+            try local_pkgbuild.forceRows(context, mutable, requests, false);
+            local_rows = mutable;
+        }
         for (local_rows) |row| try rows.append(a, .{
             .backend = .pkgbuild,
             .name = row.name,
@@ -354,12 +418,23 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
                 });
             }
             repo_updates += try collectRepoPins(context, declared_repo, &repo_pins, &rows);
+            for (declared_repo) |package| {
+                if (!force.matches(requests, package.name, .reinstall)) continue;
+                const target = try schema.repoTarget(a, package);
+                if (!contains(repo_pins.items, target)) try repo_pins.append(a, target);
+                repo_updates += 1;
+                try rows.append(a, .{ .backend = .repo, .name = package.name, .state = "forced_reinstall" });
+            }
         }
         const declared_aur = if (alpm.aur) |source| source.packages else &.{};
         if (selected(invocation, "aur") and declared_aur.len != 0) {
             var groups: std.ArrayList(AurGroup) = .empty;
-            for (declared_aur) |package|
-                try addAurGroup(a, &groups, package.from orelse check.aur_url.?, package.from != null, package.name);
+            for (declared_aur) |package| {
+                if (force.builds(requests, package.name)) {
+                    try forced_aur.append(a, package);
+                    try rows.append(a, .{ .backend = .aur, .name = package.name, .state = "forced_rebuild", .detail = if (force.matches(requests, package.name, .redownload)) "Fresh sources" else if (force.matches(requests, package.name, .clean_build)) "Fresh work directory" else "Explicit rebuild" });
+                } else try addAurGroup(a, &groups, package.from orelse check.aur_url.?, package.from != null, package.name);
+            }
             for (groups.items) |group| {
                 var scoped = check;
                 scoped.aur_url = group.remote;
@@ -381,9 +456,21 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
             const target = try Target.resolve(context, group.users[0]);
             defer target.deinit(a);
             const installed = try flatpakRefs(context, target);
+            for (group.packages) |name| {
+                if (!force.matches(requests, name, .reinstall)) continue;
+                var match: ?FlatpakRef = null;
+                for (installed) |item| {
+                    if (!eql(item.id, name)) continue;
+                    if (match != null or !eql(item.remote, group.remote)) return error.AmbiguousFlatpakUpdate;
+                    match = item;
+                }
+                const ref = match orelse return force.reject(context, .{ .kind = .reinstall, .name = name }, "Flatpak not installed in declared target");
+                try forced_flatpak.append(a, .{ .target = target.name, .ref = ref });
+                try rows.append(a, .{ .backend = .flatpak, .name = name, .scope = target.name, .remote = group.remote, .state = "forced_reinstall" });
+            }
             const remote = try parseFlatpakRefs(a, try target.flatpak(context, &.{ "remote-ls", "--app", "--updates", flatpak_columns, group.remote }));
             for (remote) |ref| {
-                if (!flatpakDeclared(config, ref.id, target.name, ref.remote)) continue;
+                if (!flatpakDeclared(config, ref.id, target.name, ref.remote) or force.matches(requests, ref.id, .reinstall)) continue;
                 var matches: usize = 0;
                 var exact = false;
                 for (installed) |item| {
@@ -405,9 +492,22 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
         for (config.packages) |package| {
             const target = try Target.resolve(context, package.users[0]);
             defer target.deinit(a);
-            const record = (try images.receipt(context, target, package.name)) orelse continue;
-            if (!try target.exists(context, record.path)) continue;
+            const forced = force.matches(requests, package.name, .reinstall) or force.matches(requests, package.name, .redownload);
+            const record = (try images.receipt(context, target, package.name)) orelse {
+                if (forced) return error.AppImageNotInstalled;
+                continue;
+            };
+            if (!try target.exists(context, record.path)) {
+                if (forced) return error.AppImageNotInstalled;
+                continue;
+            }
             try images.verifyReceipt(context, target, record);
+            if (forced) {
+                if (package.source != null and force.matches(requests, package.name, .redownload)) return error.LocalAppImageCannotBeDownloaded;
+                try forced_images.append(a, package);
+                try rows.append(a, .{ .backend = .appimage, .name = package.name, .scope = target.name, .current_version = record.version, .state = "forced_reinstall" });
+                continue;
+            }
             if (!eql(record.declaration, try images.signature(context, package))) {
                 try rows.append(a, .{ .backend = .appimage, .name = package.name, .scope = target.name, .state = "manifest_changed_run_rebuild" });
                 continue;
@@ -434,7 +534,7 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
     };
 
     const local_updates = local_pkgbuild.hasUpdates(local_rows, rebuild_untracked);
-    const has_updates = repo_updates != 0 or aur_targets.items.len != 0 or local_updates or flatpak_targets.items.len != 0 or image_targets.items.len != 0;
+    const has_updates = repo_updates != 0 or aur_targets.items.len != 0 or forced_aur.items.len != 0 or local_updates or flatpak_targets.items.len != 0 or forced_flatpak.items.len != 0 or image_targets.items.len != 0 or forced_images.items.len != 0;
     if (invocation.globals.json) {
         try context.stdout.print("{s}\n", .{try std.json.Stringify.valueAlloc(a, .{ .updates = rows.items, .full_alpm_upgrade = native != null, .has_updates = has_updates }, .{})});
     } else {
@@ -462,7 +562,7 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
     if (!invocation.globals.no_confirm and !try confirm(context, "Apply these updates?")) return 0;
 
     // Upgrade the native system before compiling local/AUR packages.
-    if (native != null and (repo_updates != 0 or local_updates or aur_targets.items.len != 0)) {
+    if (native != null and (repo_updates != 0 or local_updates or aur_targets.items.len != 0 or forced_aur.items.len != 0)) {
         if (repo_pins.items.len == 0) {
             try invoke(context, &.{ "upgrade", "standard", "--no-confirm" });
         } else {
@@ -482,6 +582,34 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
         try args.appendSlice(a, &.{ "--aur-url", group.remote });
         try args.appendSlice(a, group.names.items);
         try invoke(context, args.items);
+    }
+    for (forced_aur.items) |package| {
+        var args: std.ArrayList([]const u8) = .empty;
+        try args.appendSlice(a, &.{ "install", "aur", "--aur-url", package.from orelse check.aur_url.? });
+        if (invocation.globals.no_confirm) try args.append(a, "--no-confirm");
+        if (enabled(invocation, "--no-check")) try args.append(a, "--no-check");
+        try args.appendSlice(a, try force.builderFlags(a, try local_pkgbuild.buildOverrides(context, invocation), requests, package.name));
+        try args.append(a, package.name);
+        try invoke(context, args.items);
+    }
+    for (forced_flatpak.items) |item| {
+        const target = try Target.resolve(context, item.target);
+        defer target.deinit(a);
+        // Bind to the exact installed origin, architecture and branch.
+        var matches: usize = 0;
+        var exact = false;
+        for (try flatpakRefs(context, target)) |ref| {
+            if (!eql(ref.id, item.ref.id)) continue;
+            matches += 1;
+            if (eql(ref.remote, item.ref.remote) and eql(ref.arch, item.ref.arch) and eql(ref.branch, item.ref.branch)) exact = true;
+        }
+        if (matches != 1 or !exact) return error.FlatpakUpdateTargetChanged;
+        _ = try target.flatpak(context, &.{ "install", "--noninteractive", "--assumeyes", "--reinstall", item.ref.remote, try fullRef(a, item.ref) });
+    }
+    for (forced_images.items) |package| {
+        const target = try Target.resolve(context, package.users[0]);
+        defer target.deinit(a);
+        try images.install(context, target, package, null);
     }
     for (flatpak_targets.items) |item| {
         const target = try Target.resolve(context, item.target);

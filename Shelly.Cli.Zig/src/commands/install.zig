@@ -690,6 +690,9 @@ fn runAur(
     operation_context: *PackageManager.OperationContext,
     invocation: *const parser.Invocation,
 ) !void {
+    if ((optionEnabled(invocation, "--clean-build") or optionEnabled(invocation, "--redownload")) and
+        (optionEnabled(invocation, "--chroot") or optionEnabled(invocation, "--build-deps") or optionEnabled(invocation, "--needed") or isAurVersionInstall(invocation)))
+        return error.InvalidForceBuildOptions;
     var cancellation_watcher: signals.CancellationWatcher = .{};
     if (optionEnabled(invocation, "--isolated"))
         try cancellation_watcher.start(context.io, operation_context);
@@ -705,6 +708,8 @@ fn runAur(
         .aur_git_base_url = aur_base,
         .root = true,
         .needed = optionEnabled(invocation, "--needed"),
+        .clean_build_targets = if (optionEnabled(invocation, "--clean-build")) invocation.positionals else &.{},
+        .redownload_targets = if (optionEnabled(invocation, "--redownload")) invocation.positionals else &.{},
         .use_chroot = optionEnabled(invocation, "--chroot"),
         .use_isolated = optionEnabled(invocation, "--isolated"),
         .check = checkOverride(invocation),

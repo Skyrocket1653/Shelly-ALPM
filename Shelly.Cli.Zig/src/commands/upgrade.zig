@@ -1,3 +1,4 @@
+const force = @import("force_options.zig");
 const std = @import("std");
 const diagnostics = @import("diagnostics");
 const PackageManager = @import("PackageManager");
@@ -101,6 +102,7 @@ pub fn dispatch(
     const running_as_root = elevation.isRoot();
     var effective = original.*;
     var local_rows: []const local_pkgbuild.UpdateRow = &.{};
+    const requests = try force.requests(context.allocator, original);
     // Keep the existing elevated/UI ABI unchanged. The public CLI's parent
     // owns the user's registry and local builds, never the elevated child.
     if (local_pkgbuild.isPublicAll(original, "run")) {
@@ -108,9 +110,33 @@ pub fn dispatch(
         _ = try local_pkgbuild.localBuildOverrides(context, original);
         var index = if (parser.backendSelected(original, "pkgbuild") or parser.backendSelected(original, "aur")) try local_pkgbuild.registeredIndex(context) else local_pkgbuild.Index.init(context.allocator);
         defer index.deinit();
-        if (parser.backendSelected(original, "pkgbuild") and !optionEnabled(original, "--no-pkgbuild"))
-            local_rows = try local_pkgbuild.collectUpdates(context, &index, null, optionEnabled(original, "--no-devel"));
+        if (parser.backendSelected(original, "pkgbuild") and !optionEnabled(original, "--no-pkgbuild")) {
+            const mutable = try context.allocator.dupe(local_pkgbuild.UpdateRow, try local_pkgbuild.collectUpdates(context, &index, null, optionEnabled(original, "--no-devel")));
+            try local_pkgbuild.forceRows(context, mutable, requests, false);
+            local_rows = mutable;
+        }
         effective = try excludeLocalAur(context.allocator, original, &index);
+        for (requests) |request| {
+            if (index.contains(request.name)) {
+                if (request.kind == .reinstall or !parser.backendSelected(original, "pkgbuild") or optionEnabled(original, "--no-pkgbuild"))
+                    return force.reject(context, request, "registered local package; select pkgbuild and a build action");
+                for (local_rows) |row| {
+                    if (std.mem.eql(u8, row.name, request.name)) break;
+                } else return force.reject(context, request, "local package is not installed");
+            } else {
+                const backend: Backend = if (request.kind == .reinstall) .standard else .aur;
+                if (!backendEnabled(original, backend) or (backend == .aur and skipsAurPackage(original, request.name)))
+                    return force.reject(context, request, "backend is excluded");
+                _ = try force.nativeVersion(context, request, backend == .aur);
+            }
+        }
+    } else {
+        for (requests) |request| {
+            const repo = std.mem.eql(u8, original.command.path, standard_command_path);
+            if (repo != (request.kind == .reinstall)) return force.reject(context, request, "action is not supported by this backend");
+            if (!repo and skipsAurPackage(original, request.name)) return force.reject(context, request, "package is excluded");
+            _ = try force.nativeVersion(context, request, !repo);
+        }
     }
     const invocation = &effective;
     if (shouldPrepareAllPreview(invocation, running_as_root)) {
@@ -489,13 +515,15 @@ fn prepareStandardUpgradePreview(
 
     const updates = try manager.get_updates_available();
     defer PackageManager.Manager.OwnedPackageWithUpdate.deinitSlice(context.allocator, updates);
-    if (updates.len == 0) {
+    const requests = try force.requests(context.allocator, invocation);
+    if (updates.len == 0 and requests.len == 0) {
         try context.stdout.writeAll("Standard Packages are up to date!\n");
         try context.stdout.flush();
         return .{ .has_updates = false, .proceed = false };
     }
 
     try renderStandardUpgradePreview(context, updates);
+    for (requests) |request| try context.stdout.print("Forced reinstall: {s}\n", .{request.name});
     if (invocation.globals.no_confirm) return .{ .has_updates = true, .proceed = true };
 
     const proceed = try confirmPreparedUpgrade(context, "Proceed with upgrade?");
@@ -719,7 +747,15 @@ fn runStandard(
     try manager.sync(true);
     const updates = try manager.get_updates_available();
     defer PackageManager.Manager.OwnedPackageWithUpdate.deinitSlice(context.allocator, updates);
-    if (updates.len == 0) {
+    const requests = try force.requests(context.allocator, invocation);
+    var reinstall: std.ArrayList([:0]const u8) = .empty;
+    for (requests) |request| {
+        if (request.kind != .reinstall) continue;
+        _ = try force.nativeVersion(context, request, false);
+        try reinstall.append(context.allocator, try context.allocator.dupeSentinel(u8, request.name, 0));
+        try context.stdout.print("Forced reinstall: {s}\n", .{request.name});
+    }
+    if (updates.len == 0 and reinstall.items.len == 0) {
         emitStatus(operation_context, .standard, .success, "Standard Packages are up to date!");
         return;
     }
@@ -750,7 +786,7 @@ fn runStandard(
         );
     }
 
-    var restart_report = try manager.sync_system_update(.{});
+    var restart_report = if (reinstall.items.len == 0) try manager.sync_system_update(.{}) else try manager.sync_system_update_with_packages(reinstall.items, .{});
     if (deferral) |slot| {
         slot.* = restart_report;
     } else {
@@ -799,11 +835,24 @@ fn runAur(
     const build_command = try context.executableForChild();
     defer context.allocator.free(build_command);
     const aur_base = try aur_url.resolveFor(context, invocation);
+    const requests = try force.requests(context.allocator, invocation);
+    var forced: std.ArrayList([]const u8) = .empty;
+    var clean: std.ArrayList([]const u8) = .empty;
+    var download: std.ArrayList([]const u8) = .empty;
+    for (requests) |request| {
+        if (request.kind == .reinstall or skipsAurPackage(invocation, request.name)) continue;
+        _ = try force.nativeVersion(context, request, true);
+        if (!containsName(forced.items, request.name)) try forced.append(context.allocator, request.name);
+        if (request.kind == .clean_build) try clean.append(context.allocator, request.name);
+        if (request.kind == .redownload) try download.append(context.allocator, request.name);
+    }
     const manager = try PackageManager.AurManager.init(context.allocator, context.environ, .{
         .config_path = context.config_path,
         .aur_git_base_url = aur_base,
         .root = true,
         .check = checkOverride(invocation),
+        .clean_build_targets = clean.items,
+        .redownload_targets = download.items,
         .sign = signOverride(invocation),
         .build_command = build_command,
     });
@@ -813,12 +862,19 @@ fn runAur(
 
     const updates = try manager.getPackagesNeedingUpdate(!optionEnabled(invocation, "--no-devel"));
     defer PackageManager.aur.models.Update.deinitSlice(context.allocator, updates);
-    if (updates.len == 0) {
+    if (updates.len == 0 and forced.items.len == 0) {
         emitStatus(operation_context, .aur, .success, "All AUR packages are up to date.");
         return;
     }
-    const package_names = try selectedAurNames(context.allocator, invocation, updates);
-    defer context.allocator.free(package_names);
+    const normal_names = try selectedAurNames(context.allocator, invocation, updates);
+    defer context.allocator.free(normal_names);
+    var selected_names: std.ArrayList([]const u8) = .empty;
+    try selected_names.appendSlice(context.allocator, normal_names);
+    for (forced.items) |name| {
+        if (!containsName(selected_names.items, name)) try selected_names.append(context.allocator, name);
+        try context.stdout.print("Forced rebuild: {s}\n", .{name});
+    }
+    const package_names = selected_names.items;
     if (package_names.len == 0) {
         emitStatus(operation_context, .aur, .success, "Every AUR upgrade was skipped.");
         return;
@@ -1217,6 +1273,11 @@ fn failureMessage(invocation: *const parser.Invocation) []const u8 {
         .flatpak => "Could not complete the Flatpak upgrade.",
         .appimage => "Could not complete the AppImage upgrade.",
     };
+}
+
+fn containsName(names: []const []const u8, name: []const u8) bool {
+    for (names) |value| if (std.mem.eql(u8, value, name)) return true;
+    return false;
 }
 
 fn skipsAurPackage(invocation: *const parser.Invocation, name: []const u8) bool {

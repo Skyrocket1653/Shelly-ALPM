@@ -100,3 +100,29 @@ Local install and update commands also accept `--check`, `--no-check`,
 `--prefer-repo-deps` and `--compression-level 1..5` are also available on local
 install/update, declarative rebuild/update and aggregate update commands. They
 apply to local builds only; AUR uses its own build configuration.
+
+## Explicit rebuild and download requests
+
+Updates normally select packages only when their tracked source or version
+changes. To explicitly rebuild an installed package, use a named target:
+
+```sh
+shelly pkgbuild update list --rebuild=shelly-custom
+shelly pkgbuild update run --rebuild='shelly-custom|umbriel-custom'
+shelly pkgbuild update run --clean-build=shelly-custom --redownload=shelly-custom
+shelly all update run --backends=pkgbuild --rebuild=shelly-custom
+```
+
+All package-list options accept repeated occurrences or a quoted
+pipe-separated list. They do not accept an empty list or a wildcard. An
+explicit rebuild selects current, unknown and untracked packages, but not
+missing, held, ignored or repository-provided packages. Split members selected
+from the same local recipe share one build and get independent install receipts.
+
+`--clean-build` selects a new work directory while retaining existing source
+caches; `--redownload` uses a separate fresh source destination without deleting
+shared download caches. Neither skips checksums, PGP, PKGBUILD approval or the
+unprivileged worker. Direct `alpm build`, `pkgbuild install` and `aur install`
+already have explicit operands, so these two options are switches there.
+AUR custom clean-chroot, historical-commit and dependency-only installs do not
+accept those switches; use the normal native AUR build path.

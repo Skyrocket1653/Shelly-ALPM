@@ -217,3 +217,36 @@ do not by themselves establish provenance; future build and update selection
 uses the declared source. Native repository pins remain explicit targets in
 full system upgrades and can trigger a reinstall or downgrade to the pinned
 repository's version.
+
+## Explicit package actions during update
+
+`dec update list` previews and `dec update run` applies forced targets alongside
+ordinary selected updates. The target must be an installed declared package
+in a selected backend, and protected native packages cannot be forced.
+
+```sh
+shelly dec update list --rebuild='shelly-custom|umbriel-custom'
+shelly dec update run -n -r --rebuild=shelly-custom --rebuild=umbriel-custom
+shelly dec update run --clean-build=shelly-custom --redownload=shelly-custom
+shelly dec update run --reinstall=linux-cachyos
+```
+
+| Option | Supported targets |
+| --- | --- |
+| `--rebuild` | AUR, local PKGBUILD |
+| `--clean-build` | AUR, local PKGBUILD; fresh work directory |
+| `--redownload` | AUR, local PKGBUILD; fresh source downloads; remote AppImage |
+| `--reinstall` | Repository, Flatpak, AppImage |
+| `--rebuild-untracked` | All selected untracked local PKGBUILD packages |
+
+Use `--rebuild` rather than `--reinstall` for buildable packages: a reusable
+binary archive is not guaranteed. Repository reinstall uses the full system
+upgrade transaction; downloading by itself is not a separate repository
+force option. Flatpak reinstalls use the exact installed remote, architecture,
+branch and declared user. AppImage reinstall uses the declared source and
+retains checksum and file verification. A remote AppImage can also use
+`--redownload`. No force option disables review or signature checks.
+
+The `all update` and source-specific `aur update`, `pkgbuild update` and
+`repo update` commands offer the corresponding native force options.
+Cross-user application reinstalls are scoped through the declarative manifest.

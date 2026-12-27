@@ -122,20 +122,10 @@ published_version() { # published_version <clone dir> -> pkgver-pkgrel
 }
 
 refresh_metadata() ( # refresh_metadata <clone dir>
-    # A configured shared source cache can contain an older upload with the
-    # same filename. Hash freshly downloaded bytes in a private cache instead.
-    local clone="$1" scratch config_path
-    scratch="$(mktemp -d "${TMPDIR:-/tmp}/shelly-aur-metadata.XXXXXX")"
-    trap 'rm -rf -- "${scratch}"' EXIT
-    scratch="$(cd "${scratch}" && pwd)"
-    mkdir -p "${scratch}/config/shelly" "${scratch}/sources" "${scratch}/build"
-    config_path="${scratch//\\/\\\\}"
-    config_path="${config_path//\"/\\\"}"
-    printf '[destinations]\nsources = "%s/sources"\nbuild = "%s/build"\n' \
-        "${config_path}" "${config_path}" > "${scratch}/config/shelly/build.toml"
-    cd "${clone}"
-    XDG_CONFIG_HOME="${scratch}/config" \
-        "${shelly_bin}" build PKGBUILD --reviewed --no-confirm --updpkgsums
+    # Use a private fresh source destination even when the administrator
+    # configured a shared cache. The builder cleans it with metadata work.
+    cd "$1"
+    "${shelly_bin}" alpm build PKGBUILD --reviewed --no-confirm --updpkgsums --redownload
 )
 
 workdir="${repo_root}/.aur-release"
@@ -237,11 +227,11 @@ release_one() { # release_one <aur package>
         local build_args=(--reviewed --no-confirm)
         if [[ ${no_check} -eq 1 ]]; then build_args+=(--no-check); fi
         step "${name}: test build"
-        (cd "${clone}" && "${shelly_bin}" build "${build_args[@]}" PKGBUILD)
+        (cd "${clone}" && "${shelly_bin}" alpm build "${build_args[@]}" PKGBUILD)
         # pkgver() may have changed during the build. Replace metadata only
         # after generation succeeds, keeping the published pair consistent.
         (cd "${clone}" &&
-            "${shelly_bin}" build PKGBUILD --reviewed --no-confirm --makesrcinfo > .SRCINFO.new &&
+            "${shelly_bin}" alpm build PKGBUILD --reviewed --no-confirm --makesrcinfo > .SRCINFO.new &&
             mv .SRCINFO.new .SRCINFO)
     else
         note "${name}: test build skipped"

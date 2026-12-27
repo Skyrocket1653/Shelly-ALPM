@@ -31,6 +31,17 @@ const local_build_overrides = [_]spec.Option{
     .{ .name = "--compression-level", .type = "string", .minimumArity = 1, .choices = &.{ "1", "2", "3", "4", "5" }, .description = "Select archive compression preset for local PKGBUILD builds" },
 };
 
+const force_build_options = [_]spec.Option{
+    types.stringOption("--rebuild", &.{}, "Rebuild named packages even when current (repeat or separate names with |; AUR/PKGBUILD only)", false),
+    types.stringOption("--clean-build", &.{}, "Rebuild named AUR/PKGBUILD packages in a fresh work directory (repeat or separate names with |)", false),
+    types.stringOption("--redownload", &.{}, "Rebuild named AUR/PKGBUILD packages with fresh sources (repeat or separate names with |)", false),
+};
+const force_reinstall_option = types.stringOption("--reinstall", &.{}, "Reinstall named repository, Flatpak or AppImage packages even when current (repeat or separate names with |)", false);
+const direct_build_options = [_]spec.Option{
+    types.flag("--clean-build", &.{}, "Use a fresh work directory for the requested recipes"),
+    types.flag("--redownload", &.{}, "Acquire fresh remote sources for a build or --updpkgsums without using the download cache"),
+};
+
 const backend_selection: spec.Option = .{ .name = "--backends", .type = "string", .minimumArity = 1, .choices = &.{ "alpm", "repo", "aur", "pkgbuild", "flatpak", "appimage" }, .description = "Select sources (repeat or separate with commas; alpm selects repo, aur and pkgbuild)" };
 
 const routes = [_]Route{
@@ -173,6 +184,10 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
             try options.append(allocator, backend_selection);
             try options.append(allocator, types.flag("--no-pkgbuild", &.{}, "Skip local PKGBUILD updates"));
         }
+        if (eql(route.path, "aur update run") or eql(route.path, "aur update list") or eql(route.path, "all update run") or eql(route.path, "all update list"))
+            try options.appendSlice(allocator, &force_build_options);
+        if (eql(route.path, "repo update run") or eql(route.path, "repo update list") or eql(route.path, "all update run") or eql(route.path, "all update list"))
+            try options.append(allocator, types.stringOption("--reinstall", &.{}, "Reinstall named installed repository packages as part of a full system upgrade (repeat or separate names with |)", false));
         if (eql(route.path, "all update run")) {
             try options.appendSlice(allocator, &local_build_overrides);
             try options.append(allocator, types.flag("--check", &.{}, "Run check() for AUR and local PKGBUILD builds"));
@@ -221,7 +236,9 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
         types.flag("--no-check", &.{}, "Skip check() for AUR and local PKGBUILD builds"),
         types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed; does not approve AUR reviews"),
     };
-    const dec_update_options = comptime manifest_options ++ [_]spec.Option{
+    const dec_update_options = comptime manifest_options ++ [_]spec.Option{ force_build_options[0], force_build_options[1] } ++ [_]spec.Option{
+        types.stringOption("--redownload", &.{}, "Rebuild AUR/PKGBUILD or reinstall remote AppImage packages with fresh downloads (repeat or separate names with |)", false),
+        force_reinstall_option,
         backend_selection,
         types.flag("--no-devel", &.{}, "Skip moving Git revision update checks"),
     };
@@ -273,9 +290,9 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
         .{ .path = "pkgbuild path list", .description = "List registered recipe directories.", .scoped = &.{"--json"} },
         .{ .path = "pkgbuild list", .description = "List packages available from local recipes.", .scoped = &.{"--json"} },
         .{ .path = "pkgbuild search", .description = "Search local recipes by package name.", .arguments = query, .scoped = &.{"--json"} },
-        .{ .path = "pkgbuild install", .description = "Build and install local packages.", .arguments = packages, .scoped = &.{ "--no-confirm", "--config", "--aur-url" }, .options = &(build_overrides ++ local_build_overrides ++ [_]spec.Option{ types.flag("--no-check", &.{}, "Skip the package check() function"), types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed") }) },
-        .{ .path = "pkgbuild update list", .description = "Check installed local recipes for updates.", .scoped = &.{ "--json", "--config" }, .options = &.{types.flag("--no-devel", &.{}, "Skip moving Git revision checks")} },
-        .{ .path = "pkgbuild update run", .description = "Build and install available local updates.", .scoped = &.{ "--no-confirm", "--config", "--aur-url" }, .options = &(build_overrides ++ local_build_overrides ++ [_]spec.Option{ types.flag("--no-check", &.{}, "Skip the package check() function"), types.flag("--no-devel", &.{}, "Skip moving Git revision checks"), types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed"), types.flag("--rebuild-untracked", &.{}, "Rebuild local recipes without a verified install baseline") }) },
+        .{ .path = "pkgbuild install", .description = "Build and install local packages.", .arguments = packages, .scoped = &.{ "--no-confirm", "--config", "--aur-url" }, .options = &(build_overrides ++ local_build_overrides ++ direct_build_options ++ [_]spec.Option{ types.flag("--no-check", &.{}, "Skip the package check() function"), types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed") }) },
+        .{ .path = "pkgbuild update list", .description = "Check installed local recipes for updates.", .scoped = &.{ "--json", "--config" }, .options = &(force_build_options ++ [_]spec.Option{types.flag("--no-devel", &.{}, "Skip moving Git revision checks")}) },
+        .{ .path = "pkgbuild update run", .description = "Build and install available local updates.", .scoped = &.{ "--no-confirm", "--config", "--aur-url" }, .options = &(build_overrides ++ local_build_overrides ++ force_build_options ++ [_]spec.Option{ types.flag("--no-check", &.{}, "Skip the package check() function"), types.flag("--no-devel", &.{}, "Skip moving Git revision checks"), types.flag("--reviewed", &.{"-r"}, "Treat local PKGBUILD recipes as reviewed"), types.flag("--rebuild-untracked", &.{}, "Rebuild local recipes without a verified install baseline") }) },
     };
     for (local_commands) |entry| try add(allocator, &commands, entry.path, .{
         .path = entry.path,
@@ -709,4 +726,22 @@ test "appimage configuration is scoped to the appimage backend" {
     const translated = try translate(a, &legacy, result.dispatch);
     try std.testing.expectEqualStrings("shelly config appimage", translated.command.path);
     try std.testing.expect(public.findByPath("shelly config appimage") == null);
+}
+
+
+test "package force options are scoped and accumulate ordered targets" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const legacy = try spec.Manifest.load(a);
+    const manifest = try load(a, &legacy);
+    const parsed = try parser.parse(a, &manifest, &.{ "dec", "update", "run", "--rebuild=one|two", "--rebuild", "three", "--redownload=two" });
+    try std.testing.expect(parsed == .dispatch);
+    try std.testing.expectEqual(@as(usize, 2), parsed.dispatch.options.len);
+    try std.testing.expectEqualStrings("one|two|three", parsed.dispatch.options[0].value.?);
+    try std.testing.expectEqualStrings("two", parsed.dispatch.options[1].value.?);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "pkgbuild", "update", "run", "--rebuild=one||two" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "repo", "update", "run", "--rebuild=one" })) == .failure);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "alpm", "build", "--redownload" })) == .dispatch);
+    try std.testing.expect((try parser.parse(a, &manifest, &.{ "dec", "status", "--rebuild=one" })) == .failure);
 }

@@ -47,6 +47,8 @@ const reviewDigest = review_integrity.reviewDigest;
 pub const InitOptions = struct {
     /// Skip equal-version target builds and archive reinstalls during installation.
     needed: bool = false,
+    clean_build_targets: []const []const u8 = &.{},
+    redownload_targets: []const []const u8 = &.{},
     config_path: ?[]const u8 = null,
     root: bool = false,
     use_temp_path: bool = false,
@@ -266,6 +268,8 @@ pub const Manager = struct {
     use_chroot: bool,
     use_isolated: bool = false,
     needed: bool = false,
+    clean_build_targets: []const []const u8 = &.{},
+    redownload_targets: []const []const u8 = &.{},
     no_check: bool,
     sign: bool,
     sign_key: ?[]const u8,
@@ -377,6 +381,8 @@ pub const Manager = struct {
             .use_chroot = options.use_chroot,
             .use_isolated = options.use_isolated,
             .needed = options.needed,
+            .clean_build_targets = options.clean_build_targets,
+            .redownload_targets = options.redownload_targets,
             .no_check = !(options.check orelse if (options.use_chroot or options.makepkg_command != null)
                 false
             else
@@ -2424,6 +2430,14 @@ pub const Manager = struct {
         );
         if (self.config_path) |path|
             try arguments.appendSlice(self.allocator, &.{ "--config", path });
+        for (requested_names) |name| if (containsConst(self.clean_build_targets, name)) {
+            try arguments.append(self.allocator, "--clean-build");
+            break;
+        };
+        for (requested_names) |name| if (containsConst(self.redownload_targets, name)) {
+            try arguments.append(self.allocator, "--redownload");
+            break;
+        };
         // AUR artifact selection reads the checkout; do not let a configured
         // standalone build destination redirect the coordinator's exports.
         if (self.use_isolated)

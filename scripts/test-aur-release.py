@@ -41,19 +41,13 @@ class AurReleaseTests(unittest.TestCase):
             self.git("-C", str(remote), "commit", "--quiet", "-m", "initial")
         self.shelly = self.root / "shelly"
         self.shelly.write_text('''#!/usr/bin/env python3
-import hashlib, os, pathlib, sys, tomllib
+import hashlib, os, pathlib, sys
 args = sys.argv[1:]
 pkgbuild = pathlib.Path('PKGBUILD')
 if '--updpkgsums' in args:
-    config = pathlib.Path(os.environ['XDG_CONFIG_HOME']) / 'shelly/build.toml'
-    destinations = tomllib.loads(config.read_text())['destinations']
-    cache = pathlib.Path(destinations['sources'])
-    assert cache.is_dir() and not list(cache.iterdir()), 'must start with a fresh cache'
-    assert pathlib.Path(destinations['build']).is_dir()
+    assert args[:2] == ['alpm', 'build']
+    assert '--redownload' in args, 'checksum refresh must request fresh sources'
     assert os.environ['SHELLY_LIBALPM'] == 'true'
-    with open(os.environ['TEST_CACHE_LOG'], 'a') as log:
-        log.write(str(cache) + '\\n')
-    (cache / 'download').write_bytes(b'fresh')
     digest = hashlib.sha256(pathlib.Path('payload').read_bytes()).hexdigest()
     pkgbuild.write_text(pkgbuild.read_text().replace('stale', digest))
     pathlib.Path('.SRCINFO').write_text('pkgbase = shelly\\n\\tsha256sums = ' + digest + '\\n')
@@ -71,7 +65,7 @@ else:
 ''')
         self.shelly.chmod(0o755)
         self.env.update(SHELLY=str(self.shelly), AUR_GIT_BASE=str(self.remote),
-                        SHELLY_LIBALPM="true", TEST_CACHE_LOG=str(self.root / "caches"))
+                        SHELLY_LIBALPM="true")
 
     def git(self, *args):
         return subprocess.run(["git", *args], env=self.env, check=True,
@@ -92,8 +86,6 @@ else:
         self.assertIn(".SRCINFO", self.git("-C", str(clone), "diff", "--cached", "--name-only"))
         self.assertFalse((clone / "download-junk").exists())
         self.assertEqual(before, self.git("-C", str(self.remote / "shelly.git"), "rev-parse", "HEAD"))
-        for cache in (self.root / "caches").read_text().splitlines():
-            self.assertFalse(Path(cache).exists())
 
     def test_dry_run_changes_only_clone(self):
         result = self.release("--dry-run", "shelly")

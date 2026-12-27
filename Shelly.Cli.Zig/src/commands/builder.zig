@@ -94,6 +94,16 @@ fn executeBuildInvocation(context: *runtime.RuntimeContext, invocation: *const p
     if (isolatedRequested(invocation) and (optionEnabled(invocation, "--record-vcs") or optionValue(invocation, "--local-source-cache") != null))
         return try reportConfigurationError(context, invocation, error.InvalidLocalBuildOptions);
 
+    const metadata_operation = optionEnabled(invocation, "--review-only") or
+        optionEnabled(invocation, "--makesrcinfo") or optionEnabled(invocation, "--resolve-dependencies");
+    if ((optionEnabled(invocation, "--clean-build") and
+        (metadata_operation or optionEnabled(invocation, "--updpkgsums"))) or
+        (optionEnabled(invocation, "--redownload") and metadata_operation))
+    {
+        try context.stderr.writeAll("--clean-build requires a package build; --redownload requires a package build or --updpkgsums.\n");
+        return 2;
+    }
+
     if (optionEnabled(invocation, "--metadata-only")) {
         if (!optionEnabled(invocation, "--makesrcinfo")) {
             try context.stderr.writeAll("--metadata-only requires --makesrcinfo.\n");
@@ -1049,7 +1059,7 @@ fn checksumUpdateConflict(invocation: *const parser.Invocation) ?[]const u8 {
             if (std.mem.eql(u8, option.name, build_option.name)) break;
         } else continue; // Global configuration and output options are valid.
         for ([_][]const u8{
-            "--updpkgsums", "--reviewed", "--review-digest", "--noverify",
+            "--updpkgsums", "--reviewed", "--review-digest", "--noverify", "--redownload",
         }) |allowed| {
             if (std.mem.eql(u8, option.name, allowed)) break;
         } else return option.name;
@@ -1195,6 +1205,15 @@ const SrcinfoReal = struct {
         try std.Io.Dir.cwd().createDirPath(context.io, work_directory);
         defer std.Io.Dir.cwd().deleteTree(context.io, work_directory) catch {};
 
+        // A release checksum refresh must hash newly acquired remote bytes,
+        // not an older file left in an administrator-configured source cache.
+        const fresh_sources = if (optionEnabled(invocation, "--redownload"))
+            try std.fs.path.join(context.allocator, &.{ work_directory, ".fresh-sources" })
+        else
+            null;
+        defer if (fresh_sources) |directory| context.allocator.free(directory);
+        if (fresh_sources) |directory| try std.Io.Dir.cwd().createDir(context.io, directory, .fromMode(0o700));
+
         const staged_path = if (self.update_checksums)
             try std.fs.path.join(context.allocator, &.{ work_directory, "PKGBUILD" })
         else
@@ -1212,7 +1231,7 @@ const SrcinfoReal = struct {
                 .start_directory = request.build_directory,
                 .work_directory = work_directory,
                 .package_destination = request.build_directory,
-                .source_destination = request.shellybuild.destinations.sources orelse request.build_directory,
+                .source_destination = fresh_sources orelse request.shellybuild.destinations.sources orelse request.build_directory,
                 .log_destination = request.build_directory,
                 .pkgbuild_path = staged_path orelse request.pkgbuild_path,
                 .native_database = .{ .config_path = context.config_path, .backend = PackageManager.Manager.defaultBackend() },
@@ -1476,7 +1495,9 @@ const Real = struct {
             try validatePackageDestination(path);
             break :blk path;
         } else shellybuild.destinations.packages orelse build_directory;
-        const work_directory = if (shellybuild.destinations.build) |build_root|
+        const clean_build = optionEnabled(invocation, "--clean-build");
+        const work_root: ?[]const u8 = if (shellybuild.destinations.build) |path| path else if (clean_build) build_directory else null;
+        const work_directory = if (work_root) |build_root|
             try PackageManager.builder.uniqueWorkDirectory(
                 context.allocator,
                 context.io,
@@ -1486,8 +1507,16 @@ const Real = struct {
         else
             try context.allocator.dupe(u8, build_directory);
         defer context.allocator.free(work_directory);
-        const ephemeral_work_directory = shellybuild.destinations.build != null;
+        const ephemeral_work_directory = work_root != null;
         try ensureConfiguredWorkDirectory(context.io, ephemeral_work_directory, work_directory);
+        // Use a new private download destination, never delete an existing
+        // SRCDEST or a shared mirror (which could belong to another build).
+        const fresh_sources = if (optionEnabled(invocation, "--redownload"))
+            try PackageManager.builder.uniqueWorkDirectory(context.allocator, context.io, work_directory, "sources")
+        else null;
+        defer if (fresh_sources) |directory| context.allocator.free(directory);
+        if (fresh_sources) |directory| try std.Io.Dir.cwd().createDir(context.io, directory, .fromMode(0o700));
+        defer if (fresh_sources) |directory| std.Io.Dir.cwd().deleteTree(context.io, directory) catch {};
 
         const builder = try PackageBuilder.init(
             context.allocator,
@@ -1499,7 +1528,7 @@ const Real = struct {
                 .start_directory = build_directory,
                 .work_directory = work_directory,
                 .package_destination = package_destination,
-                .source_destination = shellybuild.destinations.sources orelse optionValue(invocation, "--local-source-cache") orelse build_directory,
+                .source_destination = fresh_sources orelse shellybuild.destinations.sources orelse optionValue(invocation, "--local-source-cache") orelse build_directory,
                 .log_destination = shellybuild.destinations.logs orelse build_directory,
                 .pkgbuild_path = pkgbuild_path,
                 .native_database = .{ .config_path = context.config_path, .backend = PackageManager.Manager.defaultBackend() },
@@ -5624,9 +5653,13 @@ test "updpkgsums updates all architecture arrays and adjacent SRCINFO" {
         "verify() { return 42; }\nprepare() { return 42; }\nbuild() { return 42; }\ncheck() { return 42; }\npackage() { return 42; }\n";
     try temporary.dir.writeFile(std.testing.io, .{ .sub_path = "CustomBuild", .data = content });
     for ([_][]const u8{ "one", "skip", "two", "three" }) |file| try temporary.dir.writeFile(std.testing.io, .{ .sub_path = file, .data = "hello" });
-    const manifest = try spec.Manifest.load(allocator);
-    const outcome = try parser.parse(allocator, &manifest, &.{ "build", path, "--updpkgsums", "--reviewed", "--no-confirm", "--json" });
-    const exit_code = try dispatch(&context.context, &outcome.dispatch);
+    const legacy = try spec.Manifest.load(allocator);
+    const source_first = @import("../cli/source_first.zig");
+    const manifest = try source_first.load(allocator, &legacy);
+    const outcome = try parser.parse(allocator, &manifest, &.{ "alpm", "build", path, "--updpkgsums", "--redownload", "--reviewed", "--no-confirm", "--json" });
+    try std.testing.expect(outcome == .dispatch);
+    const translated = try source_first.translate(allocator, &legacy, outcome.dispatch);
+    const exit_code = try dispatch(&context.context, &translated);
     if (exit_code != 0) std.debug.print("{s}\n", .{context.stderr.written()});
     try std.testing.expectEqual(@as(?u8, 0), exit_code);
     const updated = try temporary.dir.readFileAlloc(std.testing.io, "CustomBuild", allocator, .unlimited);
@@ -5638,7 +5671,7 @@ test "updpkgsums updates all architecture arrays and adjacent SRCINFO" {
     try std.testing.expect(std.mem.indexOf(u8, srcinfo, "sha256sums_x86_64 = " ++ sha) != null);
     try std.testing.expect(std.mem.indexOf(u8, srcinfo, "sha256sums = SKIP") != null);
     try std.testing.expectEqualStrings("{\"operation\":\"updpkgsums\",\"success\":true}\n", context.stdout.written());
-    try std.testing.expectEqual(@as(?u8, 0), try dispatch(&context.context, &outcome.dispatch));
+    try std.testing.expectEqual(@as(?u8, 0), try dispatch(&context.context, &translated));
     try std.testing.expectEqualStrings(updated, try temporary.dir.readFileAlloc(std.testing.io, "CustomBuild", allocator, .unlimited));
     try std.testing.expectEqualStrings(srcinfo, try temporary.dir.readFileAlloc(std.testing.io, ".SRCINFO", allocator, .unlimited));
 }
@@ -5710,7 +5743,7 @@ test "updpkgsums rejects incompatible modes before reading PKGBUILD" {
     context.init();
     defer context.deinit();
     const manifest = try spec.Manifest.load(context.arena.allocator());
-    for ([_][]const u8{ "--makesrcinfo", "--install", "--isolated", "--sync-deps", "--review-only", "--resolve-dependencies", "--check" }) |flag| {
+    for ([_][]const u8{ "--makesrcinfo", "--install", "--isolated", "--sync-deps", "--review-only", "--resolve-dependencies", "--check", "--clean-build" }) |flag| {
         const outcome = try parser.parse(context.arena.allocator(), &manifest, &.{ "build", "absent", "--updpkgsums", flag });
         try std.testing.expectEqual(@as(?u8, 2), try dispatch(&context.context, &outcome.dispatch));
     }

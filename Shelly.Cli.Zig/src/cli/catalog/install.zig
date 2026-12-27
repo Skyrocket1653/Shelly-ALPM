@@ -65,6 +65,8 @@ pub const variants = [_]types.Variant{
             flag("--nosign", &.{}, "Skip signing built packages"),
             flag("--version", &.{"-v"}, "Install exactly one AUR package from the following Git commit operand"),
             flag("--needed", &.{}, "Skip building and reinstalling AUR packages whose installed version is current; dynamic versions may still require a build"),
+            flag("--clean-build", &.{}, "Use a fresh work directory for the requested AUR packages"),
+            flag("--redownload", &.{}, "Acquire fresh remote sources for the requested AUR packages instead of using cached downloads"),
         },
     },
     .{

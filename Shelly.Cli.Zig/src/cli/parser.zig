@@ -116,7 +116,7 @@ pub fn parse(
                 if (value) |provided| {
                     if (!validTypedValue(option.type, provided))
                         return invalidValue(allocator, command, option, provided);
-                    const separator: ?u8 = if (std.mem.eql(u8, option.name, "--backends")) ',' else if (isAurUrls(option.name)) '|' else null;
+                    const separator: ?u8 = if (std.mem.eql(u8, option.name, "--backends")) ',' else if (isAurUrls(option.name) or isForceList(option)) '|' else null;
                     if (separator) |sep| {
                         var values = std.mem.splitScalar(u8, provided, sep);
                         while (values.next()) |part| {
@@ -137,7 +137,7 @@ pub fn parse(
                 version_requested = true;
             applyGlobal(&globals, option.name, value);
             // Accumulate ordered list options in their canonical representation.
-            const separator: ?[]const u8 = if (isAurUrls(option.name)) "|" else if (std.mem.eql(u8, option.name, "--backends")) "," else null;
+            const separator: ?[]const u8 = if (isAurUrls(option.name) or isForceList(option)) "|" else if (std.mem.eql(u8, option.name, "--backends")) "," else null;
             if (separator) |sep| {
                 for (parsed_options.items) |*existing| {
                     if (!std.mem.eql(u8, existing.name, option.name)) continue;
@@ -391,6 +391,13 @@ pub fn backendSelected(invocation: *const Invocation, backend: []const u8) bool 
         return false;
     }
     return true;
+}
+
+fn isForceList(option: *const spec.Option) bool {
+    if (!std.mem.eql(u8, option.type, "string")) return false;
+    for ([_][]const u8{ "--rebuild", "--clean-build", "--redownload", "--reinstall" }) |name|
+        if (std.mem.eql(u8, option.name, name)) return true;
+    return false;
 }
 
 fn isAurUrls(name: []const u8) bool {

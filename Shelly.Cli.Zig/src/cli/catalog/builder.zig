@@ -21,6 +21,8 @@ pub const variants = [_]types.Variant{.{
     .default_for_action = true,
     .description = "Builds a PKGBUILD into an installable package",
     .options = &.{
+        flag("--clean-build", &.{}, "Use a fresh build directory; retain cached source downloads"),
+        flag("--redownload", &.{}, "Acquire fresh remote sources in a private directory; retain existing caches"),
         flag("--reviewed", &.{"-r"}, "Marks the package as reviewed"),
         flag("--resolve-dependencies", &.{}, "Resolves a pinned isolated build environment without installing packages"),
         stringOption("--dependency-plan", &.{}, "Requires the pinned JSON environment plan for an isolated build", false),
