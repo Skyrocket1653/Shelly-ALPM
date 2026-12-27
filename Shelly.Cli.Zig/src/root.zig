@@ -45,6 +45,9 @@ pub const table_output = @import("output/table.zig");
 test {
     _ = app;
     _ = @import("cli/source_first.zig");
+    _ = @import("commands/system.zig");
+    _ = @import("commands/system_manifest.zig");
+    _ = @import("commands/local_pkgbuild.zig");
     _ = parser;
     _ = runtime;
     _ = log;

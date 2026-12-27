@@ -71,6 +71,9 @@ pub fn dispatch(
         if (diagnostic) |*value| value.deinit();
     }
 
+    if (isolatedRequested(invocation) and (optionEnabled(invocation, "--record-vcs") or optionValue(invocation, "--local-source-cache") != null))
+        return try reportConfigurationError(context, invocation, error.InvalidLocalBuildOptions);
+
     if (optionEnabled(invocation, "--metadata-only")) {
         if (!optionEnabled(invocation, "--makesrcinfo")) {
             try context.stderr.writeAll("--metadata-only requires --makesrcinfo.\n");
@@ -1429,11 +1432,12 @@ const Real = struct {
                 .start_directory = build_directory,
                 .work_directory = work_directory,
                 .package_destination = package_destination,
-                .source_destination = shellybuild.destinations.sources orelse build_directory,
+                .source_destination = shellybuild.destinations.sources orelse optionValue(invocation, "--local-source-cache") orelse build_directory,
                 .log_destination = shellybuild.destinations.logs orelse build_directory,
                 .pkgbuild_path = pkgbuild_path,
                 .native_database = .{ .config_path = context.config_path, .backend = PackageManager.Manager.defaultBackend() },
                 .clean_after_success = !optionEnabled(invocation, "--keep-workdirs"),
+                .record_vcs = optionEnabled(invocation, "--record-vcs"),
                 .overwrite = !optionEnabled(invocation, "--no-overwrite"),
                 .run_check = if (optionEnabled(invocation, "--no-check"))
                     false

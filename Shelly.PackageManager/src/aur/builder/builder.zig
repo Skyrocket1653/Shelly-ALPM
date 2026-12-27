@@ -101,6 +101,7 @@ pub const BuildOptions = struct {
     run_verify: bool = true,
     overwrite: bool,
     clean_after_success: bool,
+    record_vcs: bool = false,
     skip_source_pgp_verification: bool = false,
     /// Optional keyring override for isolated builds and tests. Production
     /// callers normally leave this null so GnuPG uses the invoking user's

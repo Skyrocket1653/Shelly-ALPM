@@ -25,6 +25,9 @@ pub const UpdateManager = struct {
     /// `update`. Used by integration tests to exercise the post-download logic
     /// deterministically. Production callers leave this null.
     staged_download_path: ?[]const u8 = null,
+    /// Declarative installations have a stable name and exact managed path.
+    /// If supplied, refuse a changed target and update that path in place.
+    expected_install_path: ?[]const u8 = null,
 
     pub fn setEventDispatcher(self: *UpdateManager, dispatcher: ?*events.Dispatcher) void {
         self.dispatcher = dispatcher orelse self.owned_dispatcher;
@@ -413,6 +416,15 @@ pub const UpdateManager = struct {
         const legacy_path = try std.fs.path.join(self.allocator, &.{ self.install_directory, legacy_filename });
         defer self.allocator.free(legacy_path);
         const current_path = if (app_to_update.path.len > 0) app_to_update.path else legacy_path;
+        if (self.expected_install_path) |expected| {
+            if (!std.mem.eql(u8, app_to_update.name, appimage_ptr.name) or
+                !std.mem.eql(u8, app_to_update.path, expected)) return error.AppImagePathConflict;
+            var matches: usize = 0;
+            for (apps) |item| {
+                if (std.ascii.eqlIgnoreCase(item.name, appimage_ptr.name)) matches += 1;
+            }
+            if (matches != 1) return error.AppImagePathConflict;
+        }
 
         const current_exists = std.Io.Dir.cwd().statFile(self.io, current_path, .{}) catch null;
         if (current_exists == null) {
@@ -492,12 +504,17 @@ pub const UpdateManager = struct {
         defer self.allocator.free(safe_name);
         const safe_version = try manager.cleanInvalidNames(appimage_ptr.version);
         defer self.allocator.free(safe_version);
-        const target_filename = if (safe_version.len > 0 and !std.mem.eql(u8, safe_version, "unknown"))
+        const target_filename = if (self.expected_install_path) |expected|
+            try self.allocator.dupe(u8, std.fs.path.basename(expected))
+        else if (safe_version.len > 0 and !std.mem.eql(u8, safe_version, "unknown"))
             try std.fmt.allocPrint(self.allocator, "{s}-{s}.AppImage", .{ safe_name, safe_version })
         else
             try std.fmt.allocPrint(self.allocator, "{s}.AppImage", .{safe_name});
         defer self.allocator.free(target_filename);
-        const target_path = try std.fs.path.join(self.allocator, &.{ self.install_directory, target_filename });
+        const target_path = if (self.expected_install_path) |expected|
+            try self.allocator.dupe(u8, expected)
+        else
+            try std.fs.path.join(self.allocator, &.{ self.install_directory, target_filename });
         defer self.allocator.free(target_path);
         const target_exists = std.Io.Dir.cwd().statFile(self.io, target_path, .{}) catch |err| switch (err) {
             error.FileNotFound => null,

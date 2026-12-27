@@ -13,6 +13,7 @@ const shortcodes = @import("../cli/shortcodes.zig");
 const runtime = @import("../runtime/context.zig");
 const xdg = @import("../runtime/xdg.zig");
 const spec = @import("../cli/spec.zig");
+const local_pkgbuild = @import("local_pkgbuild.zig");
 const aur_url = @import("../config/aur_url.zig");
 
 const all_command_path = "shelly list-updates all";
@@ -222,8 +223,18 @@ fn executeAllWithRunner(
         results.deinit(context.allocator);
     }
 
+    var local_index = local_pkgbuild.Index.init(context.allocator);
+    defer local_index.deinit();
+    var local_rows: ?[]const local_pkgbuild.UpdateRow = null;
+    if (local_pkgbuild.isPublicAll(invocation, "list") and !@import("../runtime/elevation.zig").isRoot()) {
+        if (parser.backendSelected(invocation, "pkgbuild") or parser.backendSelected(invocation, "aur")) local_index = try local_pkgbuild.registeredIndex(context);
+        if (parser.backendSelected(invocation, "pkgbuild") and !optionEnabled(invocation, "--no-pkgbuild"))
+            local_rows = try local_pkgbuild.collectUpdates(context, &local_index, null, checkOptions(invocation).no_devel);
+    }
+
     var failed = false;
     for (all_backends) |backend| {
+        if (!parser.backendSelected(invocation, if (backend == .standard) "repo" else @tagName(backend))) continue;
         var result = runner.collect(
             context,
             backend,
@@ -239,6 +250,19 @@ fn executeAllWithRunner(
             try writeQueryFailure(context, invocation, backend, err);
             continue;
         };
+        if (result == .aur and local_index.count() != 0) {
+            // A registered local recipe is authoritative for the local
+            // foreign package, even when an AUR package shares its name.
+            if (result.aur.arena == null) {
+                const arena = try context.allocator.create(std.heap.ArenaAllocator);
+                arena.* = .init(context.allocator);
+                result.aur.arena = arena;
+            }
+            var filtered: std.ArrayList(AurUpdate) = .empty;
+            for (result.aur.items) |update| if (!local_index.contains(update.name))
+                try filtered.append(result.aur.arena.?.allocator(), update);
+            result.aur.items = filtered.items;
+        }
         results.append(context.allocator, result) catch |err| {
             result.deinit(context.allocator);
             return err;
@@ -248,16 +272,20 @@ fn executeAllWithRunner(
     if (invocation.globals.ui_mode) {
         var payload = std.Io.Writer.Allocating.init(context.allocator);
         defer payload.deinit();
-        try writeAllJson(context.allocator, &payload.writer, results.items);
+        try writeAllJson(context.allocator, &payload.writer, results.items, null);
         try output.writeFrame(context, payload.writer.buffered());
         if (standardResultCount(results.items)) |count| {
             try writeStandardInfoFrame(context, count);
         }
     } else if (invocation.globals.json) {
-        try writeAllJson(context.allocator, context.stdout, results.items);
+        try writeAllJson(context.allocator, context.stdout, results.items, local_rows);
         try context.stdout.writeByte('\n');
     } else {
         for (results.items) |*result| try writePlain(context, result);
+        if (local_rows) |rows| {
+            try context.stdout.writeAll("Local PKGBUILDs:\n");
+            try local_pkgbuild.writeUpdates(context, rows);
+        }
     }
     return if (failed) 1 else 0;
 }
@@ -341,7 +369,7 @@ fn backendForPath(path: []const u8) ?Backend {
 
 fn optionEnabled(invocation: *const parser.Invocation, name: []const u8) bool {
     for (invocation.options) |option| {
-        if (std.mem.eql(u8, option.name, name)) return true;
+        if (std.mem.eql(u8, option.name, name)) return !std.ascii.eqlIgnoreCase(option.value orelse "true", "false");
     }
     return false;
 }
@@ -361,6 +389,7 @@ fn writeAllJson(
     allocator: std.mem.Allocator,
     writer: *std.Io.Writer,
     results: []const Result,
+    local_rows: ?[]const local_pkgbuild.UpdateRow,
 ) !void {
     var json: std.json.Stringify = .{ .writer = writer };
 
@@ -408,6 +437,10 @@ fn writeAllJson(
     }
     try json.endArray();
 
+    if (local_rows) |rows| {
+        try json.objectField("pkgbuild");
+        try json.write(rows);
+    }
     try json.endObject();
 }
 

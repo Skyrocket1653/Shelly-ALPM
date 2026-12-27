@@ -9,6 +9,7 @@ const output = @import("../output/config.zig");
 const standard_single_pane = @import("../output/standard_single_pane.zig");
 const table = @import("../output/table.zig");
 const ui_operation = @import("../output/ui_operation.zig");
+const local_pkgbuild = @import("local_pkgbuild.zig");
 const list_updates = @import("list_updates.zig");
 const parser = @import("../cli/parser.zig");
 const runtime = @import("../runtime/context.zig");
@@ -93,13 +94,26 @@ const Real = struct {
 
 pub fn dispatch(
     context: *runtime.RuntimeContext,
-    invocation: *const parser.Invocation,
+    original: *const parser.Invocation,
 ) !?u8 {
-    if (!isUpgradePath(invocation.command.path)) return null;
+    if (!isUpgradePath(original.command.path)) return null;
 
     const running_as_root = elevation.isRoot();
+    var effective = original.*;
+    var local_rows: []const local_pkgbuild.UpdateRow = &.{};
+    // Keep the existing elevated/UI ABI unchanged. The public CLI's parent
+    // owns the user's registry and local builds, never the elevated child.
+    if (!running_as_root and local_pkgbuild.isPublicAll(original, "run")) {
+        _ = try local_pkgbuild.localBuildOverrides(context, original);
+        var index = if (parser.backendSelected(original, "pkgbuild") or parser.backendSelected(original, "aur")) try local_pkgbuild.registeredIndex(context) else local_pkgbuild.Index.init(context.allocator);
+        defer index.deinit();
+        if (parser.backendSelected(original, "pkgbuild") and !optionEnabled(original, "--no-pkgbuild"))
+            local_rows = try local_pkgbuild.collectUpdates(context, &index, null, optionEnabled(original, "--no-devel"));
+        effective = try excludeLocalAur(context.allocator, original, &index);
+    }
+    const invocation = &effective;
     if (shouldPrepareAllPreview(invocation, running_as_root)) {
-        const preview = prepareAllUpgradePreview(context, invocation) catch |err| {
+        const preview = prepareAllUpgradePreview(context, invocation, local_rows) catch |err| {
             try context.stderr.print("Could not prepare the upgrade plan across the selected package sources. {0s}\n\nTechnical details: {1s}\n", .{ diagnostics.cause(err), @errorName(err) });
             return 1;
         };
@@ -120,11 +134,46 @@ pub fn dispatch(
             try context.stderr.print("Could not obtain administrator privileges for the system upgrade. {0s}\n\nTechnical details: {1s}\n", .{ diagnostics.cause(err), @errorName(err) });
             return 1;
         };
-        if (elevated_exit) |exit_code| return exit_code;
+        if (elevated_exit) |exit_code| {
+            if (exit_code != 0) return exit_code;
+            return try finishLocalUpgrades(context, invocation, local_rows);
+        }
     }
 
     var deferred_restarts: ?PackageManager.Manager.RestartReport = null;
-    return try executeWithRunner(context, invocation, Real{ .restart_deferral = &deferred_restarts });
+    const code = try executeWithRunner(context, invocation, Real{ .restart_deferral = &deferred_restarts });
+    if (code != 0) return code;
+    return try finishLocalUpgrades(context, invocation, local_rows);
+}
+
+fn finishLocalUpgrades(context: *runtime.RuntimeContext, invocation: *const parser.Invocation, rows: []const local_pkgbuild.UpdateRow) !u8 {
+    if (!local_pkgbuild.hasUpdates(rows, optionEnabled(invocation, "--rebuild-untracked"))) return 0;
+    local_pkgbuild.applyUpdates(context, rows, optionEnabled(invocation, "--rebuild-untracked"), invocation.globals.no_confirm, optionEnabled(invocation, "--no-check"), optionEnabled(invocation, "--reviewed"), aur_url.overrideValue(invocation), try local_pkgbuild.localBuildOverrides(context, invocation)) catch |err| {
+        try context.stderr.print("Local PKGBUILD updates failed: {s}\n", .{@errorName(err)});
+        return 1;
+    };
+    return 0;
+}
+
+fn excludeLocalAur(allocator: std.mem.Allocator, original: *const parser.Invocation, index: *const local_pkgbuild.Index) !parser.Invocation {
+    var effective = original.*;
+    var options: std.ArrayList(parser.ParsedOption) = .empty;
+    try options.appendSlice(allocator, original.options);
+    var args: std.ArrayList([]const u8) = .empty;
+    const end = for (original.arguments, 0..) |arg, i| {
+        if (std.mem.eql(u8, arg, "--")) break i;
+    } else original.arguments.len;
+    try args.appendSlice(allocator, original.arguments[0..end]);
+    var names = index.keyIterator();
+    while (names.next()) |name| {
+        if (skipsAurPackage(original, name.*)) continue;
+        try options.append(allocator, .{ .name = skip_aur_option, .value = name.* });
+        try args.appendSlice(allocator, &.{ skip_aur_option, name.* });
+    }
+    try args.appendSlice(allocator, original.arguments[end..]);
+    effective.arguments = try args.toOwnedSlice(allocator);
+    effective.options = try options.toOwnedSlice(allocator);
+    return effective;
 }
 
 const PreviewResult = struct {
@@ -191,8 +240,9 @@ const UpgradePlan = struct {
 fn prepareAllUpgradePreview(
     context: *runtime.RuntimeContext,
     invocation: *const parser.Invocation,
+    local_rows: []const local_pkgbuild.UpdateRow,
 ) !PreviewResult {
-    return prepareAllUpgradePlanWith(context, invocation, RealPlanCollector{}, RealFlatpakProbe{});
+    return prepareAllUpgradePlanIncludingLocal(context, invocation, RealPlanCollector{}, RealFlatpakProbe{}, local_rows);
 }
 
 fn prepareAllUpgradePreviewWithCollector(
@@ -209,11 +259,28 @@ fn prepareAllUpgradePlanWith(
     collector: anytype,
     probe: anytype,
 ) anyerror!PreviewResult {
+    return prepareAllUpgradePlanIncludingLocal(context, invocation, collector, probe, &.{});
+}
+
+fn prepareAllUpgradePlanIncludingLocal(
+    context: *runtime.RuntimeContext,
+    invocation: *const parser.Invocation,
+    collector: anytype,
+    probe: anytype,
+    local_rows: []const local_pkgbuild.UpdateRow,
+) anyerror!PreviewResult {
     var plan = try buildAllUpgradePlan(context, invocation, collector, probe);
     defer plan.deinit(context.allocator);
 
-    if (plan.isEmpty()) {
-        try context.stdout.writeAll("Everything is up to date.\n");
+    if (local_rows.len != 0) {
+        try context.stdout.writeAll("Local PKGBUILDs:\n");
+        try local_pkgbuild.writeUpdates(context, local_rows);
+        if (optionEnabled(invocation, "--rebuild-untracked"))
+            try context.stdout.writeAll("Untracked local recipes will also be rebuilt to establish their baseline.\n");
+    }
+    const local_updates = local_pkgbuild.hasUpdates(local_rows, optionEnabled(invocation, "--rebuild-untracked"));
+    if (plan.isEmpty() and !local_updates) {
+        try context.stdout.writeAll(if (local_rows.len == 0) "Everything is up to date.\n" else "No selected updates to apply.\n");
         try context.stdout.flush();
         return .{ .has_updates = false, .proceed = false };
     }
@@ -1103,10 +1170,10 @@ fn upgradesAll(invocation: *const parser.Invocation) bool {
 
 fn backendEnabled(invocation: *const parser.Invocation, backend: Backend) bool {
     return switch (backend) {
-        .standard => !optionEnabled(invocation, "--no-repo"),
-        .aur => !optionEnabled(invocation, "--no-aur"),
-        .flatpak => !optionEnabled(invocation, "--no-flatpak"),
-        .appimage => !optionEnabled(invocation, "--no-appimage"),
+        .standard => parser.backendSelected(invocation, "repo") and !optionEnabled(invocation, "--no-repo"),
+        .aur => parser.backendSelected(invocation, "aur") and !optionEnabled(invocation, "--no-aur"),
+        .flatpak => parser.backendSelected(invocation, "flatpak") and !optionEnabled(invocation, "--no-flatpak"),
+        .appimage => parser.backendSelected(invocation, "appimage") and !optionEnabled(invocation, "--no-appimage"),
     };
 }
 

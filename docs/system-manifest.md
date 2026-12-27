@@ -1,0 +1,176 @@
+# Declarative system manifests (Triton)
+
+The default manifest is `/etc/shelly/manifest.toml`. A manifest may instead live in
+a dotfiles checkout; select it with `--manifest /path/to/manifest.toml`.
+Run rebuild as the regular login user. Native package transactions elevate when
+needed; Flatpak and AppImage commands must never accidentally use root's home.
+
+```toml
+[alpm]
+ignore = ["shelly-custom"]
+
+[alpm.prune]
+enabled = true
+keep_optional_dependencies = false
+keep_unknown_foreign_packages = false
+
+[flatpak.prune]
+enabled = false
+
+[appimage.prune]
+enabled = false
+
+[pkgbuild]
+paths = ["../../../pkgbuilds"]
+
+[[pkgs.boot]]
+repo = ["base", "core/linux", "linux-firmware", "git"]
+
+[[pkgs.desktop]]
+aur = ["example-git"]
+# pkgbuild = ["umbriel-custom"]
+flatpak = [
+    { id = "org.mozilla.firefox", remote = "flathub", scope = "user" }
+]
+appimage = [
+    { name = "example", url = "https://example.org/example.AppImage" },
+    { name = "another", github = "owner/repository", asset = "*x86_64.AppImage" }
+]
+```
+
+These example AUR/AppImage names and URLs are placeholders. Replace them with real
+packages before rebuilding. AppImages can also specify `source = "/absolute/file.AppImage"`
+and any AppImage can specify a hexadecimal SHA-256 digest. Github asset selection
+uses Shelly's existing release resolver.
+
+```sh
+shelly dec config path
+shelly dec config init --manifest ./manifest.toml
+shelly dec config validate --manifest ./manifest.toml
+shelly dec status --manifest ./manifest.toml --json
+shelly dec rebuild --manifest ./manifest.toml --dry-run
+shelly dec rebuild --manifest ./manifest.toml --no-prune
+shelly dec rebuild --manifest ./manifest.toml
+shelly dec update list --manifest ./manifest.toml
+shelly dec update run --manifest ./manifest.toml
+shelly dec export > manifest.toml
+```
+
+Options belong to the specific subcommand: --no-confirm and --dry-run are
+available on rebuild; --backends, --no-prune and --json are available on both
+rebuild and status. Status previews reconciliation without modifying packages.
+Export writes TOML to stdout and
+does not consume --manifest. Run shelly dec or shelly dec config for help.
+
+To use the system default, inspect the export and copy it to
+`/etc/shelly/manifest.toml` with administrator rights. Initialization refuses to
+overwrite an existing file. Export uses recognizable explicitly installed ALPM
+packages, foreign explicit packages that cannot be identified as AUR become
+ignored, Flatpak application IDs are grouped by their installed origin and scope,
+and registered AppImages in the default bin directory are exported as local paths.
+
+## Semantics
+
+- Categories under `[[pkgs.<name>]]` are arbitrary organizational labels.
+  The longer `[[packages.<name>]]` spelling is also accepted. Each accepts any combination of repo, aur, pkgbuild, flatpak and appimage.
+  Duplicate package declarations are rejected across categories. See
+  [local PKGBUILDs](local-pkgbuilds.md) for collection discovery and builds.
+- Omitted backends are unmanaged. ALPM pruning defaults to **enabled**, with
+  both keep options false to match Triton's original required-dependency
+  closure. Empty ALPM pruning declarations are rejected. Export and init
+  deliberately disable pruning so an exported configuration is safe to inspect.
+- ALPM protects declared packages, their transitive mandatory dependencies,
+  held/ignored packages and Shelly packages. Optional-only dependencies and
+  unknown foreign packages are protected only when their respective keep
+  options are true. Flatpak/AppImage pruning defaults to disabled.
+- Migrate previous scalar `prune = true/false` settings to
+  `[alpm.prune]`, `[flatpak.prune]` or `[appimage.prune]` with `enabled`.
+  The former ALPM repo/AUR package-list tables remain accepted, but their
+  per-source prune switches are replaced by the single ALPM policy.
+  Removals use the native transaction with dependency cascading disabled.
+  Repository installations synchronize and perform a full upgrade rather than
+  a partial upgrade.
+- Each Flatpak source is unique by scope and remote. Pruning touches only
+  application IDs from that source (not runtimes). Explicitly empty lists may
+  remove the source's managed applications. Ambiguous branch removal is refused.
+- AppImage pruning requires a marker created by a successful manifest
+  installation and an exact registry path match. Unregistered and manually
+  installed files are not adopted or pruned automatically. An existing image
+  with the same name at another path is a conflict.
+- Rebuild confirms installation, refreshes the installed state, and confirms
+  removals against the refreshed plan. If installations have not converged,
+  removals are refused. Native backends still enforce their transaction checks.
+  `--no-confirm` skips both prompts; `--no-prune` disables all removal.
+- ALPM removal previews are intentionally deferred if any ALPM install is
+  pending, because new packages may require existing dependencies.
+- Rebuild installs missing software and reconciles pruning; it does not upgrade
+  every installed package.
+
+## Updates
+
+`shelly dec update list` previews updates; `shelly dec update run` applies
+them. Both use the same manifest and accept `--backends`
+and `--no-devel`. The list command supports `--json`; run supports
+`--no-confirm`, `--no-check`, `--reviewed` and `--rebuild-untracked`.
+Rebuild also accepts `--no-check`, `--reviewed` and `--aur-urls`.
+Both build-capable commands accept `--check`, `--sign` and `--nosign`;
+these apply to local and AUR builds. Conflicting check or signing overrides
+are rejected. Local builds also support `--prefer-repo-deps` and
+`--compression-level 1..5`; those options are not passed to AUR.
+`--reviewed` applies only to local PKGBUILD recipes; it skips their builder
+review prompt and does not approve AUR package or dependency reviews. Use it
+only after independently reviewing the local recipes.
+
+`--no-confirm` is forwarded to the underlying ALPM, AUR and local build
+operations. The shared renderer still requests a review when a PKGBUILD review
+has security findings; missing signing-key imports are declined automatically.
+Authentication from the privilege escalation tool can also require user input.
+The separate `--auto-confirm-cache-clean` option applies to aggregate updates,
+not declarative updates.
+
+- ALPM performs a full synchronized repository upgrade, including dependencies
+  and installed repository packages outside the manifest. Partial upgrades
+  are not supported.
+- AUR and local PKGBUILD updates are restricted to declared packages. Local
+  collections come only from the manifest, not the CLI registry. Use
+  `--rebuild-untracked` once if an existing installation has no trustworthy
+  local build receipt.
+- Flatpak updates match declared application IDs, scope and origin.
+  Ambiguous branches are refused; end-of-life rebases that change the
+  declared ID require a manifest change.
+- AppImage updates follow the declared release source and asset selection.
+  Local-file sources and SHA-256-pinned images are not automatically advanced.
+- Updating does not prune or install missing declarations. Use `dec rebuild`
+  for reconciliation. Unmanaged backends are not updated.
+
+This is a non-atomic reconciler across separate package systems: a backend failure
+can leave earlier successful installs, updates or removals applied. No rollback is implied.
+
+### Select package sources
+
+`dec status`, `dec rebuild`, `dec update list`, and `dec update run` accept
+`--backends` with comma-separated source names or repeated flags, in either
+form. Valid names: `repo`, `aur`, `pkgbuild`, `flatpak`, `appimage`, and `alpm`
+(a shorthand for `repo,aur,pkgbuild`). With no selector all managed sources
+are used. Empty values and unknown names are errors.
+
+```sh
+shelly dec status --backends=repo,aur
+shelly dec rebuild --backends=pkgbuild --backends=flatpak
+shelly dec update run --backends=aur --aur-urls='https://first.example|https://second.example'
+shelly dec update list --backends=alpm --aur-urls=https://first.example --aur-urls=https://second.example
+```
+
+Only selecting `repo` (directly or through `alpm`) previews the full ALPM
+repository upgrade. AUR/local builds may still install required dependencies.
+Partial ALPM reconciliation protects packages belonging to unselected sources
+and their required dependencies. A matching local receipt establishes local
+PKGBUILD provenance; AUR publication alone does not establish how an installed
+foreign package was acquired. Ambiguous foreign packages are retained and
+reported during partial pruning. Select all ALPM sources to apply the complete
+ALPM pruning policy.
+
+`--aur-urls` is ordered. Repeat it or quote a pipe-separated list; encoded
+`%7C` remains URL content. Only confirmed package absence triggers a lookup on
+the next service. The chosen service supplies package metadata and Git origin.
+AUR updates report their source URL in previews.
