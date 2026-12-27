@@ -185,6 +185,7 @@ const UpdateRow = struct {
     scope: []const u8 = "",
     remote: []const u8 = "",
     recipe: []const u8 = "",
+    detail: []const u8 = "",
 };
 
 fn validateApplicationUsers(context: *runtime.RuntimeContext, manifest: schema.Manifest) !void {
@@ -330,6 +331,7 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
             .name = row.name,
             .state = @tagName(row.state),
             .recipe = row.path,
+            .detail = row.detail,
         });
         // ALPM requires a full synchronized system upgrade. Include all
         // repository updates, even implicit dependencies or undeclared
@@ -437,15 +439,23 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
         try context.stdout.print("{s}\n", .{try std.json.Stringify.valueAlloc(a, .{ .updates = rows.items, .full_alpm_upgrade = native != null, .has_updates = has_updates }, .{})});
     } else {
         if (native != null) try context.stdout.writeAll("ALPM repository updates are a full system upgrade (no partial upgrades).\n");
-        for (rows.items) |row| {
-            try context.stdout.print("{s}: {s}  {s}", .{ @tagName(row.backend), row.name, row.state });
-            if (row.current_version.len != 0 or row.new_version.len != 0) try context.stdout.print("  {s} -> {s}", .{ row.current_version, row.new_version });
-            if (row.scope.len != 0) try context.stdout.print("  [{s}]", .{row.scope});
-            if (row.remote.len != 0) try context.stdout.print("  ({s})", .{row.remote});
-            if (row.recipe.len != 0) try context.stdout.print("  ({s})", .{row.recipe});
-            try context.stdout.writeByte('\n');
+        if (rows.items.len != 0) {
+            const cells = try a.alloc([]const []const u8, rows.items.len);
+            for (rows.items, cells) |row, *line| {
+                const version = if (row.current_version.len != 0 or row.new_version.len != 0)
+                    try std.fmt.allocPrint(a, "{s} -> {s}", .{ row.current_version, row.new_version })
+                else "";
+                line.* = try a.dupe([]const u8, &.{ @tagName(row.backend), row.name, row.state, version, row.scope, if (row.recipe.len != 0) row.recipe else row.remote, row.detail });
+            }
+            try @import("../output/table.zig").write(context, &.{ "Backend", "Package", "Status", "Version", "Target", "Source", "Details" }, cells);
         }
-        if (rebuild_untracked) try context.stdout.writeAll("Untracked local recipes will be rebuilt to establish their baseline.\n");
+        if (rebuild_untracked) {
+            var count: usize = 0;
+            for (local_rows) |row| if (row.state == .untracked) {
+                count += 1;
+            };
+            if (count != 0) try context.stdout.print("Rebuild {d} untracked local package(s) to establish their baseline.\n", .{count});
+        }
         if (!has_updates) try context.stdout.writeAll("No selected updates to apply.\n");
     }
     if (!run or !has_updates) return 0;
@@ -717,11 +727,18 @@ fn showPlan(context: *runtime.RuntimeContext, plan: Plan, json: bool) !void {
         try context.stdout.writeByte('\n');
         return;
     }
-    for (plan.install.items) |action|
-        if (action.backend == .pkgbuild) {
-            try context.stdout.print("Install  pkgbuild: {s} ({s})\n", .{ action.name, action.recipe });
-        } else try context.stdout.print("Install  {s}: {s} {s} {s}\n", .{ @tagName(action.backend), action.name, action.scope, action.remote });
-    for (plan.remove.items) |action| try context.stdout.print("Remove   {s}: {s} {s} {s}\n", .{ @tagName(action.backend), action.name, action.scope, action.remote });
+    if (plan.install.items.len + plan.remove.items.len != 0) {
+        const a = context.allocator;
+        const cells = try a.alloc([]const []const u8, plan.install.items.len + plan.remove.items.len);
+        var i: usize = 0;
+        for ([_][]const Action{ plan.install.items, plan.remove.items }, [_][]const u8{ "Install", "Remove" }) |actions, label| {
+            for (actions) |action| {
+                cells[i] = try a.dupe([]const u8, &.{ label, @tagName(action.backend), action.name, action.scope, if (action.recipe.len != 0) action.recipe else action.remote });
+                i += 1;
+            }
+        }
+        try @import("../output/table.zig").write(context, &.{ "Action", "Backend", "Package", "Target", "Source" }, cells);
+    }
     if (plan.alpm_prune_deferred) try context.stdout.writeAll("ALPM removals deferred until installed dependencies are known.\n");
     if (plan.ambiguous_foreign_retained != 0) try context.stdout.print("Retained {d} foreign packages with ambiguous source; select all ALPM sources to reconcile them.\n", .{plan.ambiguous_foreign_retained});
     try context.stdout.print("Install: {d}  Remove: {d}\n", .{ plan.install.items.len, plan.remove.items.len });

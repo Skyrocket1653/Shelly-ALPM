@@ -437,7 +437,7 @@ pub fn installSelected(context: *runtime.RuntimeContext, recipes: []const Recipe
 }
 
 pub const UpdateState = enum { not_installed, current, update_available, unknown, untracked, held_or_ignored, repository_package, devel_skipped };
-fn updateState(context: *runtime.RuntimeContext, recipe: Recipe, no_devel: bool) !UpdateState {
+fn updateState(context: *runtime.RuntimeContext, recipe: Recipe, no_devel: bool, detail: *[]const u8) !UpdateState {
     const a = context.allocator;
     const installed = (try installedInfo(context, recipe.name)) orelse return .not_installed;
     const current = installed.version;
@@ -462,20 +462,30 @@ fn updateState(context: *runtime.RuntimeContext, recipe: Recipe, no_devel: bool)
     if (record) |saved| {
         if (!eql(saved.version, current) or saved.build_date != installed.build_date or saved.install_date != installed.install_date) {
             if (moving) return if (no_devel) .devel_skipped else .untracked;
-            const comparison = (try compareRecipeVersion(a, metadata, current)) orelse return .unknown;
+            const comparison = (try compareRecipeVersion(a, metadata, current)) orelse {
+                detail.* = "Recipe version cannot be determined";
+                return .unknown;
+            };
+            if (comparison < 0) detail.* = "Recipe version is older than installed version";
             return if (comparison > 0) .update_available else if (comparison == 0) .untracked else .unknown;
         }
         const fingerprint = try snapshot(context, std.fs.path.dirname(recipe.path).?, null);
         if (!eql(saved.recipe, recipe.path) or !eql(fingerprint, saved.fingerprint)) {
             if (!moving) {
                 if (try compareRecipeVersion(a, metadata, current)) |comparison| {
-                    if (comparison < 0) return .unknown;
+                    if (comparison < 0) {
+                        detail.* = "Recipe version is older than installed version";
+                        return .unknown;
+                    }
                 }
             }
             return .update_available;
         }
         if (no_devel and (moving or saved.revisions.len != 0)) return .devel_skipped;
-        if (moving and saved.revisions.len == 0) return .unknown;
+        if (moving and saved.revisions.len == 0) {
+            detail.* = "Missing Git revision baseline";
+            return .untracked;
+        }
         var unknown = false;
         for (saved.revisions) |revision| {
             const ref = if (revision.branch.len == 0) "HEAD" else try std.fmt.allocPrint(a, "refs/heads/{s}", .{revision.branch});
@@ -484,29 +494,42 @@ fn updateState(context: *runtime.RuntimeContext, recipe: Recipe, no_devel: bool)
             const effective = if (env) |value| value.environ else context.environ;
             var git = try pm.user_account.caller_io.command(a, effective, &.{ "/usr/bin/git", "ls-remote", "--exit-code", "--", revision.url, ref });
             defer git.deinit(a);
-            const result = pm.process_runner.runWithEnvironment(a, context.io, effective, git.asConst(), null, 15) catch {
+            const result = pm.process_runner.runWithEnvironment(a, context.io, effective, git.asConst(), if (env != null) managed.home else "/", 15) catch |err| {
+                detail.* = try std.fmt.allocPrint(a, "Git check failed: {s} ({s})", .{ ref, @errorName(err) });
                 unknown = true;
                 continue;
             };
             defer a.free(result.stdout);
             defer a.free(result.stderr);
             if (result.exit_code != 0) {
+                detail.* = try std.fmt.allocPrint(a, "Git check failed: {s} (exit {d})", .{ ref, result.exit_code });
                 unknown = true;
                 continue;
             }
             const tab = std.mem.indexOfScalar(u8, result.stdout, '\t') orelse {
+                detail.* = "Invalid Git remote response";
                 unknown = true;
                 continue;
             };
-            if (!eql(result.stdout[0..tab], revision.commit)) return .update_available;
+            if (!eql(result.stdout[0..tab], revision.commit)) {
+                detail.* = "Upstream Git revision changed";
+                return .update_available;
+            }
         }
         return if (unknown) .unknown else .current;
     }
     // A package installed outside this tool has no verified source baseline.
     // Moving sources cannot be compared against a static pkgver alone.
     if (moving) return if (no_devel) .devel_skipped else .untracked;
-    if (metadata.dynamic_assignments.len != 0 or metadata.dynamic_source_assignments.len != 0) return .unknown;
-    const comparison = (try compareRecipeVersion(a, metadata, current)) orelse return .unknown;
+    if (metadata.dynamic_assignments.len != 0 or metadata.dynamic_source_assignments.len != 0) {
+        detail.* = "Dynamic recipe without verified version baseline";
+        return .unknown;
+    }
+    const comparison = (try compareRecipeVersion(a, metadata, current)) orelse {
+                detail.* = "Recipe version cannot be determined";
+                return .unknown;
+            };
+            if (comparison < 0) detail.* = "Recipe version is older than installed version";
     return if (comparison > 0) .update_available else if (comparison == 0) .untracked else .unknown;
 }
 
@@ -531,6 +554,7 @@ pub const UpdateRow = struct {
     name: []const u8,
     path: []const u8,
     state: UpdateState,
+    detail: []const u8 = "",
 };
 
 /// An omitted selection checks every registered recipe; an explicit selection
@@ -546,9 +570,10 @@ pub fn collectUpdates(context: *runtime.RuntimeContext, index: *const Index, sel
     var rows: std.ArrayList(UpdateRow) = .empty;
     for (recipes) |recipe| {
         if (selection) |names| if (!@import("system_manifest.zig").contains(names, recipe.name)) continue;
-        const state = try updateState(context, recipe, no_devel);
+        var detail: []const u8 = "";
+        const state = try updateState(context, recipe, no_devel, &detail);
         if (state == .not_installed and selection == null) continue;
-        try rows.append(context.allocator, .{ .name = recipe.name, .path = recipe.path, .state = state });
+        try rows.append(context.allocator, .{ .name = recipe.name, .path = recipe.path, .state = state, .detail = detail });
     }
     return rows.toOwnedSlice(context.allocator);
 }
@@ -576,9 +601,14 @@ pub fn applyUpdates(context: *runtime.RuntimeContext, rows: []const UpdateRow, r
 }
 
 pub fn writeUpdates(context: *runtime.RuntimeContext, rows: []const UpdateRow) !void {
-    for (rows) |row| {
-        try context.stdout.print("  {s}: {s} ({s})\n", .{ row.name, @tagName(row.state), row.path });
+    if (rows.len == 0) {
+        try context.stdout.writeAll("No local packages to check.\n");
+        return;
     }
+    const a = context.allocator;
+    const cells = try a.alloc([]const []const u8, rows.len);
+    for (rows, cells) |row, *line| line.* = try a.dupe([]const u8, &.{ row.name, @tagName(row.state), row.detail, row.path });
+    try @import("../output/table.zig").write(context, &.{ "Package", "Status", "Details", "PKGBUILD" }, cells);
 }
 
 pub fn isPublicAll(invocation: *const parser.Invocation, action: []const u8) bool {
@@ -642,7 +672,13 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
         }
         if (invocation.globals.json) {
             try context.stdout.print("{s}\n", .{try std.json.Stringify.valueAlloc(a, matches.items, .{})});
-        } else for (matches.items) |recipe| try context.stdout.print("{s}  {s}\n", .{ recipe.name, recipe.path });
+        } else if (matches.items.len == 0) {
+            try context.stdout.writeAll("No matching local packages.\n");
+        } else {
+            const cells = try a.alloc([]const []const u8, matches.items.len);
+            for (matches.items, cells) |recipe, *line| line.* = try a.dupe([]const u8, &.{ recipe.name, recipe.path });
+            try @import("../output/table.zig").write(context, &.{ "Package", "PKGBUILD" }, cells);
+        }
         return;
     }
     try @import("../config/native_backend.zig").apply(context);
