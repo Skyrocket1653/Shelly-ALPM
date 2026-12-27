@@ -113,6 +113,7 @@ pub const Manager = struct {
 
     pub fn save(self: Manager, config: *const model.Config) !void {
         const config_path = try self.path();
+        if (!@import("builtin").is_test) try @import("PackageManager").user_account.managed_build.ensureConfigDirectory(self.context.allocator, self.context.io);
 
         var output = std.Io.Writer.Allocating.init(self.context.allocator);
         defer output.deinit();

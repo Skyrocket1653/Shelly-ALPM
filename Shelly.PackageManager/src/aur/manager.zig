@@ -3476,7 +3476,8 @@ pub const Manager = struct {
             command_and_args[1..],
         );
         defer command.deinit(self.allocator);
-        return builder.runWithEnvironment(self.allocator, self.io(), self.environ, command.asConst(), working_directory, timeout_seconds);
+        const cwd: ?[]const u8 = if (working_directory) |path| path else if (self.managed_environment != null) managed.home else null;
+        return builder.runWithEnvironment(self.allocator, self.io(), self.environ, command.asConst(), cwd, timeout_seconds);
     }
 
     fn raisePackageProgress(

@@ -64,7 +64,13 @@ pub fn dispatch(
 ) !?u8 {
     if (!std.mem.eql(u8, invocation.command.path, command_path)) return null;
     if (!@import("builtin").is_test and elevation.isRoot() and
-        !std.mem.eql(u8, context.environ.getPosix("HOME") orelse "", PackageManager.user_account.managed_build.home) and
+        (optionEnabled(invocation, "--makesrcinfo") or optionEnabled(invocation, "--updpkgsums")))
+    {
+        try context.stderr.writeAll("Run PKGBUILD metadata and checksum operations as an ordinary user, not root.\n");
+        return 2;
+    }
+    if (!@import("builtin").is_test and elevation.isRoot() and
+        !context.managed_build_active and
         !optionEnabled(invocation, "--coordinator-child") and
         !optionEnabled(invocation, "--makesrcinfo") and !optionEnabled(invocation, "--updpkgsums") and
         !optionEnabled(invocation, "--review-only") and !optionEnabled(invocation, "--resolve-dependencies") and
@@ -195,7 +201,7 @@ fn managedManualBuild(context: *runtime.RuntimeContext, invocation: *const parse
     const absolute = try std.Io.Dir.cwd().realPathFileAlloc(context.io, requested, a);
     var environment = try managed.Environment.init(a, context.io, context.environ);
     defer environment.deinit(a);
-    const staged = try @import("local_pkgbuild.zig").stageRecipe(context, std.fs.path.dirname(absolute) orelse return error.InvalidPkgbuildPath);
+    const staged = try @import("local_pkgbuild.zig").stageRecipe(context, std.fs.path.dirname(absolute) orelse return error.InvalidPkgbuildPath, environment.environ);
     const staged_path = try std.fs.path.join(a, &.{ staged.directory, std.fs.path.basename(absolute) });
     try context.stderr.print("Building as nobody; build snapshot and artifacts: {s}\n", .{staged.directory});
     var args: std.ArrayList([]const u8) = .empty;
@@ -324,15 +330,22 @@ const ArtifactReportChannel = struct {
     }
 
     fn read(self: *const ArtifactReportChannel, context: *runtime.RuntimeContext) !ArtifactReportContents {
-        const contents = std.Io.Dir.cwd().readFileAlloc(
-            context.io,
-            self.file_path,
+        var directory = std.Io.Dir.cwd().openDir(context.io, self.directory, .{ .follow_symlinks = false }) catch |err| {
+            reportArtifactProtocolFailure(context, err) catch {};
+            return error.ArtifactReportFailed;
+        };
+        defer directory.close(context.io);
+        const opened = PackageManager.user_account.managed_build.readRegular(
             context.allocator,
+            context.io,
+            directory,
+            "artifacts",
             .limited(4 * 1024 * 1024),
         ) catch |err| {
             reportArtifactProtocolFailure(context, err) catch {};
             return error.ArtifactReportFailed;
         };
+        const contents = opened.bytes;
         errdefer context.allocator.free(contents);
         const artifacts = parseArtifactReport(context.allocator, contents) catch |err| {
             reportArtifactProtocolFailure(context, err) catch {};
@@ -1659,11 +1672,11 @@ fn ensureSourcePgpFingerprints(
 ) !void {
     if (fingerprints.len == 0) return;
 
-    const executable_allocated = try std.process.executablePathAlloc(context.io, context.allocator);
-    defer context.allocator.free(executable_allocated);
+    const executable = try context.executableForChild();
+    defer context.allocator.free(executable);
     var command_context: SourcePgpCommandContext = .{
         .runtime_context = context,
-        .executable = std.mem.trimEnd(u8, executable_allocated, " (deleted)"),
+        .executable = executable,
     };
     try PackageManager.source_pgp_keyring.ensurePinnedKeys(
         context.allocator,
@@ -1937,9 +1950,8 @@ fn runIsolatedCoordinator(
 
     var root = try isolated_build.Root.create(context.allocator, context.io);
     defer root.deinit();
-    const executable_allocated = try std.process.executablePathAlloc(context.io, context.allocator);
-    defer context.allocator.free(executable_allocated);
-    const executable = std.mem.trimEnd(u8, executable_allocated, " (deleted)");
+    const executable = try context.executableForChild();
+    defer context.allocator.free(executable);
     operation.status(.information, "Provisioning clean build root", "build.isolation.provision", null);
     try root.bootstrapPlanned(context.environ, executable, context.config_path, environment_json, &operation);
     try root.stageReviewedInputs(context.environ, pkgbuild_content, review.reviewed_files, &operation);
@@ -2313,9 +2325,8 @@ fn runHostBuildCoordinator(
         defer plan.deinit(context.allocator);
 
         if (plan.aur_dependencies.len > 0) {
-            const executable = try std.process.executablePathAlloc(context.io, context.allocator);
-            defer context.allocator.free(executable);
-            const build_command = std.mem.trimEnd(u8, executable, " (deleted)");
+            const build_command = try context.executableForChild();
+            defer context.allocator.free(build_command);
             const aur_base = try aur_url.resolveFor(context, invocation);
             const aur_manager = try PackageManager.AurManager.init(context.allocator, context.environ, .{
                 .config_path = context.config_path,
@@ -4102,16 +4113,25 @@ test "artifact report parsing treats empty as no artifacts and rejects malformed
     }
 }
 
-test "artifact report reading fails closed when the child wrote nothing" {
+test "artifact report reading fails closed when the channel or file is missing" {
     var tc: test_support.TestContext = .{};
     tc.init();
     defer tc.deinit();
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
     const allocator = tc.arena.allocator();
+    const parent = try temporary.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    const directory = try std.fs.path.join(allocator, &.{ parent, "report" });
     // Arena-owned strings; the channel is never deinitialized.
     const channel: ArtifactReportChannel = .{
-        .directory = try allocator.dupe(u8, "/nonexistent-shelly-report-dir"),
-        .file_path = try allocator.dupe(u8, "/nonexistent-shelly-report-dir/artifacts"),
+        .directory = directory,
+        .file_path = try std.fs.path.join(allocator, &.{ directory, "artifacts" }),
     };
+
+    // The entire channel may have disappeared, or the directory may still
+    // exist without a report. Both are protocol failures, not raw I/O errors.
+    try std.testing.expectError(error.ArtifactReportFailed, channel.read(&tc.context));
+    try temporary.dir.createDir(std.testing.io, "report", .default_dir);
     try std.testing.expectError(error.ArtifactReportFailed, channel.read(&tc.context));
     try std.testing.expect(std.mem.indexOf(
         u8,

@@ -141,7 +141,16 @@ pub fn install(context: *runtime.RuntimeContext, target: Target, package: schema
     var dir = try cwd().openDir(context.io, stage, .{ .iterate = true });
     defer dir.close(context.io);
     try dir.setPermissions(context.io, .fromMode(0o755));
-    _ = try target.checked(context, &.{ "/usr/bin/mkdir", "-p", "--", try target.directory(a), try target.desktopDirectory(a) });
+    if (target.system()) {
+        try pm.user_account.managed_build.ensureSystemAppImageDirectory(a, context.io);
+    } else {
+        _ = try target.checked(context, &.{ "/usr/bin/mkdir", "-p", "-m", "700", "--", try target.directory(a) });
+    }
+    _ = try target.checked(context, &.{ "/usr/bin/mkdir", "-p", "-m", if (target.system()) "755" else "700", "--", try target.desktopDirectory(a) });
+    for ([_][]const u8{ try target.directory(a), try target.desktopDirectory(a) }) |directory| {
+        _ = try target.checked(context, &.{ "/usr/bin/test", "-d", directory, "-a", "-w", directory, "-a", "-x", directory });
+    }
+    try pm.user_account.managed_build.ensureApplicationReceiptDirectory(a, context.io, try receiptDirectory(context, target));
     // GNU install never follows a destination symlink; normal user writes
     // always run with that user's actual credentials.
     _ = try target.checked(context, &.{ "/usr/bin/install", "-m", "0755", "-T", "--", image, dest });

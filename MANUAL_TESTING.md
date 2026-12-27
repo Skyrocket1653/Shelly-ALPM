@@ -896,3 +896,11 @@ click "Restart later" unless the session is sacrificial.
 - [ ] Check that an AUR VCS update check excludes packages assigned to another service.
 - [ ] Verify a pinned repository candidate is shown in `dec update list`, and used as a qualified target in the full upgrade.
 - [ ] Verify legacy `AurUrl` config data is migrated to an ordered array on write.
+
+### Managed executable handoff
+
+- [ ] Build Shelly in a private checkout with a non-traversable home directory.
+- [ ] Run `run0 ./zig-out/bin/shelly dec update run --no-confirm --rebuild-untracked`.
+- [ ] Confirm local and AUR build children run as nobody and execute the same CLI image as the coordinator.
+- [ ] Check that the runtime snapshot and directory are root-owned and non-writable by nobody, and removed after completion.
+- [ ] Repeat with a restrictive umask and with `SHELLY_ELEVATOR=run0` rather than an explicit root invocation.

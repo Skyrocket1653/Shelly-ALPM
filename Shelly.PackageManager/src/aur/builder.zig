@@ -431,8 +431,9 @@ pub fn invokingUserCleanCommand(
     );
     if (std.c.geteuid() != 0) {
         errdefer result.deinit(allocator);
-        const direct = try allocator.dupe([]u8, result.argv[5..]);
-        for (result.argv[0..5]) |arg| allocator.free(arg);
+        const prefix: usize = if (std.mem.eql(u8, user_account.managed_build.managedHome(environ, account) orelse account.home, user_account.managed_build.home)) 6 else 5;
+        const direct = try allocator.dupe([]u8, result.argv[prefix..]);
+        for (result.argv[0..prefix]) |arg| allocator.free(arg);
         allocator.free(result.argv);
         return .{ .argv = direct };
     }
@@ -494,11 +495,10 @@ fn cleanUserCommand(
     defer allocator.free(reuid);
     const regid = try std.fmt.allocPrint(allocator, "--regid={s}", .{gid});
     defer allocator.free(regid);
+    const managed = std.mem.eql(u8, home, user_account.managed_build.home);
+    try appendOwned(allocator, &argv, &.{ "/usr/bin/setpriv", reuid, regid, if (managed) "--clear-groups" else "--init-groups" });
+    if (managed) try appendOwned(allocator, &argv, &.{"--no-new-privs"});
     try appendOwned(allocator, &argv, &.{
-        "/usr/bin/setpriv",
-        reuid,
-        regid,
-        "--init-groups",
         "--",
         "/usr/bin/env",
         "-i",

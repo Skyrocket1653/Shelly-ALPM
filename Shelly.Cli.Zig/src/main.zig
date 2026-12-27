@@ -93,6 +93,7 @@ pub fn main(init: std.process.Init) !void {
         .dispatcher = .{ .call = Shelly_Cli_Zig.commands.dispatch },
         .transaction_log = if (transaction_log) |*log| log else null,
     };
+    defer context.releaseChildExecutable();
     Shelly_Cli_Zig.download_policy.applyProcessDefault(&context);
     const command_exit_code = Shelly_Cli_Zig.app.run(&context, effective_arguments) catch |err| code: {
         const message = PackageManager.user_errors.format(arena, err, .{}) catch "Could not complete the package operation. Shelly could not allocate memory to explain the error.";
@@ -116,5 +117,7 @@ pub fn main(init: std.process.Init) !void {
     try stdout_writer.flush();
     try stderr_writer.flush();
     if (context.tray_refresh_requested) Shelly_Cli_Zig.tray.refresh(&context);
+    // process.exit does not execute defers. All supervised workers have returned.
+    context.releaseChildExecutable();
     std.process.exit(exit_code);
 }

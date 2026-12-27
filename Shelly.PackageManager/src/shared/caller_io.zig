@@ -36,7 +36,10 @@ pub fn command(allocator: std.mem.Allocator, environ: std.process.Environ, argv:
         try appendOwned(allocator, &args, try allocator.dupe(u8, "/usr/bin/setpriv"));
         try appendOwned(allocator, &args, try std.fmt.allocPrint(allocator, "--reuid={d}", .{account.uid}));
         try appendOwned(allocator, &args, try std.fmt.allocPrint(allocator, "--regid={d}", .{account.gid}));
-        try appendOwned(allocator, &args, try allocator.dupe(u8, "--init-groups"));
+        const managed = accounts.managed_build.managedHome(environ, account) != null;
+        if (managed and account.gid == 0) return error.BuildUserUnavailable;
+        try appendOwned(allocator, &args, try allocator.dupe(u8, if (managed) "--clear-groups" else "--init-groups"));
+        if (managed) try appendOwned(allocator, &args, try allocator.dupe(u8, "--no-new-privs"));
         try appendOwned(allocator, &args, try allocator.dupe(u8, "--"));
         for ([_][]const u8{ "/usr/bin/env", "-u", "SUDO_USER", "-u", "SUDO_UID", "-u", "SUDO_GID", "-u", "DOAS_USER", "-u", "PKEXEC_UID" }) |arg|
             try appendOwned(allocator, &args, try allocator.dupe(u8, arg));

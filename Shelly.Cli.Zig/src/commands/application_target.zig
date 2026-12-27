@@ -13,7 +13,7 @@ pub const Target = struct {
             try context.stderr.print("No local account named {s}.\n", .{name});
             return error.UnknownApplicationUser;
         };
-        if (account.uid == 0 or !std.fs.path.isAbsolute(account.home) or schema.eql(account.home, "/")) {
+        if (account.uid == 0 or account.gid == 0 or !std.fs.path.isAbsolute(account.home) or schema.eql(account.home, "/")) {
             account.deinit(context.allocator);
             return error.InvalidApplicationUser;
         }

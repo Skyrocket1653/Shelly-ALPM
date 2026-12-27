@@ -13,10 +13,15 @@ The native CLI uses shared administrator-owned configuration and receipts:
 | AUR checkout/cache | `/var/cache/shelly/aur/` |
 | Local recipe snapshots | `/var/cache/shelly/pkgbuild/` |
 | Unprivileged build home and reusable local sources | `/var/cache/shelly/build-home/` |
+| Temporary executable snapshots | `/var/cache/shelly/runtime/` |
 
 The administrator directories must be root-owned and not group- or world-writable.
-The AUR checkout directory and build home belong to the NSS account `nobody`.
-They are created on demand by privileged native operations. Do not recursively
+The AUR checkout directory, build home, and individual local recipe snapshots
+belong to the NSS account `nobody`. Their administrative parent directories
+remain root-owned. They are created on demand by privileged native operations.
+Known managed directories with valid ownership but missing access bits are
+repaired without recursively changing ownership. Actual access to writable
+workspaces is checked after dropping to the build account. Do not recursively
 chown existing directories to repair them; inspect the ownership first. GTK's
 own settings remain per-user; its legacy AppImage install-path preference is
 still read for standalone user AppImage operations. Read-only ALPM preview
@@ -28,8 +33,10 @@ the existing unprivileged builder boundary for recipe code. The coordinator
 uses nobody's credentials, not the login user's credentials. Local recipes
 are snapshotted without changing ownership of the original checkout. Direct
 root `alpm build` snapshots and retains the workspace; use an ordinary user for
-direct source-tree metadata edits. The build account requires access to the
-installed Shelly executable and toolchain. Existing source approval, build
+direct source-tree metadata edits. The root coordinator stages its own running executable as a root-owned
+read/execute-only file in the runtime cache. This also supports an executable
+built inside a private home directory. The account requires access to that
+snapshot and installed toolchain, not to the original checkout. Existing source approval, build
 sandbox, signing/key and dependency policies remain applicable.
 
 ```sh

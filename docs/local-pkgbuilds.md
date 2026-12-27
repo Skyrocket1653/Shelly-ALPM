@@ -21,15 +21,16 @@ shelly pkgbuild path remove ~/exports/git/linux-setup/pkgbuilds
 ```
 
 The path registry is stored in
-`$XDG_CONFIG_HOME/shelly/pkgbuild-paths.json` (default
-`~/.config/shelly/pkgbuild-paths.json`). Removing a path unregisters it; it does
+`/etc/shelly/pkgbuild-paths.json` (administrator-owned, shared across users). Removing a path unregisters it; it does
 not delete the recipes or uninstall packages. The declarative manifest has its
 own independent `[pkgbuild].paths` list, relative to the manifest's directory.
 It does not modify or inherit this registry.
 
-Run as your regular user. Shelly copies the recipe and regular auxiliary files
-into a private temporary directory under its existing cache
-(`$XDG_CACHE_HOME/Shelly/pkgbuild`, normally `~/.cache/Shelly/pkgbuild`).
+Run as your regular user (Shelly elevates once), or start the root coordinator
+directly using `run0`. Shelly copies the recipe and regular auxiliary files
+into a private build-account-owned directory under the shared cache
+(`/var/cache/shelly/pkgbuild`). The parent remains root-owned. The managed
+build account must be able to read, write and traverse the snapshot.
 Git internals, top-level `src/` and `pkg/` build directories, Shelly's
 staging directories and step scripts, and generated package archives and their
 signatures are excluded from both the snapshot and its fingerprint. Keep actual
@@ -37,13 +38,13 @@ recipe inputs outside these reserved output names (for example, in `assets/`).
 Relative links to retained regular files inside the recipe directory are copied
 as regular files, so they can be reviewed and hashed like other inputs. Links
 outside the recipe, absolute or dangling links, directory links and special
-files are refused with the offending path reported. The cache's per-recipe source
-directory is reused across builds unless the normal Shelly build configuration
+files are refused with the offending path reported. The per-recipe source directory under `/var/cache/shelly/build-home/sources`
+is reused across builds unless the normal Shelly build configuration
 specifies a source destination. The original recipe is never rewritten.
 
 Builds go through the ordinary Shelly PKGBUILD coordinator with dependency
 synchronization and installation enabled. This retains source review, integrity
-checks, package checks (unless explicitly skipped), ordinary-user builds and
+checks, package checks (unless explicitly skipped), unprivileged managed-user builds and
 native installation. Direct dependencies between explicitly selected local
 recipes are ordered before building. Other dependencies use the existing
 repository/AUR resolver; unselected local recipes and virtual local providers
@@ -59,7 +60,7 @@ are not automatically resolved.
 - After a successful local install, Shelly records the installed package version
   and timestamps, the original recipe's content fingerprint, and moving Git
   commits actually acquired by that build. Records live in
-  `$XDG_STATE_HOME/shelly/pkgbuild/`.
+  `/var/lib/shelly/pkgbuild/`.
 - Changes to recipe files (including patches) trigger a rebuild candidate. A
   static-version downgrade is not automatically selected.
 - Moving Git sources compare the acquired commit with the configured upstream

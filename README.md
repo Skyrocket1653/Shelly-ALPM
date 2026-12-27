@@ -201,9 +201,8 @@ cleanup behavior with `shelly config set DisableCacheClean false`.
 Standalone `shelly repo update run` keeps its existing cleanup behavior.
 You can still clean the cache manually with `shelly alpm clean --cache`.
 
-Add `--aur-cache` to also delete **everything inside** the invoking user's
-`$XDG_CACHE_HOME/Shelly` cache
-(default: `~/.cache/Shelly`):
+Add `--aur-cache` to also delete **everything inside** the shared native AUR
+cache (`/var/cache/shelly/aur`):
 
 ```bash
 shelly alpm clean --cache --aur-cache --dry-run
@@ -217,14 +216,11 @@ This also removes caches for packages that are no longer installed. The cache
 root directory is retained; symlinks are removed without following their targets.
 Files outside Shelly's cache are not included.
 
-Shelly creates and updates the invoking user's cache with that user's credentials,
-including when launched through sudo, doas, pkexec, or run0. Running directly as
-root uses root's cache and creates root-owned entries. Absolute `XDG_CACHE_HOME`
-overrides are preserved. Failed user delegation never retries cache writes as root.
-
-Existing ownership damage is not repaired automatically. Use
-`shelly utils repair permissions` from your regular user session to repair Shelly's
-directories. This does not repair ownership of the parent `~/.cache` directory.
+The shared native AUR cache and managed build home belong to `nobody`.
+The root coordinator may remove AUR cache entries; the cache root is retained
+and must not be group- or world-writable. Per-user preview and application
+caches remain separate. Existing unexpected ownership is rejected rather than
+recursively reassigned. Failed build-user delegation never falls back to root.
 
 `--aur-cache` can also be used without `--cache`; standard purify still checks
 for corrupted archives. The `--cache` retention count applies only to repository
@@ -574,3 +570,26 @@ shelly dec update run --backends=repo,aur
 
 A selected repository update is a full system upgrade. Local/AUR builds can
 still install necessary repository dependencies.
+
+### Running a development CLI with systemd run0
+
+```sh
+run0 ./zig-out/bin/shelly dec update run --no-confirm --rebuild-untracked
+# Or choose run0 for Shelly's own root elevation:
+SHELLY_ELEVATOR=run0 ./zig-out/bin/shelly dec update run --no-confirm
+```
+
+Root-coordinated build operations use the unprivileged managed build account.
+When a child needs to execute Shelly, the coordinator copies its running image
+once into a unique root-owned directory under `/var/cache/shelly/runtime`.
+The copy is read/execute-only for the builder, and survives replacement of the
+original executable during the operation. Actual read, execute and non-write
+access are checked under the build UID. Recipe snapshots and source caches
+are explicitly writable by the build account, with access checked before use. Normal completion removes the copy;
+an abrupt kill can leave a root-owned snapshot behind. No permission changes
+to the development checkout or home directory are required.
+
+The elevation backend is separate from dropping privileges: `run0` may be
+selected for elevation using `SHELLY_ELEVATOR`; the already-root coordinator
+uses `setpriv` to drop to the build account without authentication or opening
+a separate PAM session. A failed drop never retries the build as root.

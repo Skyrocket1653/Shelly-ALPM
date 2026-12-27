@@ -796,9 +796,8 @@ fn runAur(
     // selecting the same native output path as the default.
     _ = optionEnabled(invocation, "--singlepane");
 
-    const executable = try std.process.executablePathAlloc(context.io, context.allocator);
-    defer context.allocator.free(executable);
-    const build_command = std.mem.trimEnd(u8, executable, " (deleted)");
+    const build_command = try context.executableForChild();
+    defer context.allocator.free(build_command);
     const aur_base = try aur_url.resolveFor(context, invocation);
     const manager = try PackageManager.AurManager.init(context.allocator, context.environ, .{
         .config_path = context.config_path,

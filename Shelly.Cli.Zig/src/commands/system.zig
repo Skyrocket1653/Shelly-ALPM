@@ -100,9 +100,12 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
         if (eql(command, "export")) {
             try context.stdout.writeAll(content);
         } else {
-            if (std.fs.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(context.io, parent);
+            if (eql(path, schema.default_path) and !@import("builtin").is_test) {
+                try pm.user_account.managed_build.ensureConfigDirectory(context.allocator, context.io);
+            } else if (std.fs.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(context.io, parent);
             var file = try std.Io.Dir.cwd().createFile(context.io, path, .{ .exclusive = true });
             defer file.close(context.io);
+            if (eql(path, schema.default_path) and !@import("builtin").is_test) try file.setPermissions(context.io, .fromMode(0o644));
             try file.writeStreamingAll(context.io, content);
             try context.stdout.print("Initialized {s} (pruning disabled).\n", .{path});
         }

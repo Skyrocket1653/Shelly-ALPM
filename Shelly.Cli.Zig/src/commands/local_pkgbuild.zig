@@ -46,7 +46,13 @@ pub fn readPaths(context: *runtime.RuntimeContext) ![]const []const u8 {
 
 fn atomicWrite(context: *runtime.RuntimeContext, path: []const u8, data: []const u8) !void {
     const parent = std.fs.path.dirname(path) orelse return error.InvalidStatePath;
-    try cwd().createDirPath(context.io, parent);
+    if (@import("builtin").is_test) {
+        try cwd().createDirPath(context.io, parent);
+    } else if (eql(parent, managed.config)) {
+        try managed.ensureConfigDirectory(context.allocator, context.io);
+    } else if (eql(parent, managed.state ++ "/pkgbuild")) {
+        try managed.ensureLocalReceiptDirectory(context.allocator, context.io);
+    } else return error.InvalidStatePath;
     var random: [16]u8 = undefined;
     context.io.random(&random);
     const temporary = try std.fmt.allocPrint(context.allocator, "{s}.{s}.tmp", .{ path, std.fmt.bytesToHex(random, .lower) });
@@ -169,7 +175,9 @@ fn snapshot(context: *runtime.RuntimeContext, source: []const u8, destination: ?
         }
         switch (entry.kind) {
             .directory => if (destination) |dest| {
-                try cwd().createDirPath(context.io, try std.fs.path.join(a, &.{ dest, entry.path }));
+                const target_dir = try std.fs.path.join(a, &.{ dest, entry.path });
+                try cwd().createDirPath(context.io, target_dir);
+                try cwd().setFilePermissions(context.io, target_dir, .fromMode(0o700), .{});
             },
             .file, .sym_link => {
                 if (eql(entry.path, ".shelly-vcs.json")) return error.ReservedRecipeFile;
@@ -209,7 +217,9 @@ fn snapshot(context: *runtime.RuntimeContext, source: []const u8, destination: ?
             try context.stderr.print("Local recipe entry is not a regular file: {s}/{s}\n", .{ source, path });
             return error.UnsupportedRecipeFileType;
         }
-        const bytes = try dir.readFileAlloc(context.io, input, a, .limited(128 * 1024 * 1024));
+        const opened = try managed.readRegular(a, context.io, dir, input, .limited(128 * 1024 * 1024));
+        const bytes = opened.bytes;
+        stat = opened.stat;
         defer a.free(bytes);
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
@@ -220,9 +230,11 @@ fn snapshot(context: *runtime.RuntimeContext, source: []const u8, destination: ?
         hash.update(std.mem.asBytes(&mode));
         if (destination) |dest| {
             const target = try std.fs.path.join(a, &.{ dest, path });
-            var file = try cwd().createFile(context.io, target, .{ .exclusive = true, .permissions = .fromMode(stat.permissions.toMode() | 0o600) });
+            const permissions: std.Io.File.Permissions = .fromMode((mode & 0o777) | 0o600);
+            var file = try cwd().createFile(context.io, target, .{ .exclusive = true, .permissions = permissions });
             defer file.close(context.io);
             try file.writeStreamingAll(context.io, bytes);
+            try file.setPermissions(context.io, permissions);
         }
     }
     var digest: [32]u8 = undefined;
@@ -287,22 +299,30 @@ pub fn localBuildOverrides(context: *runtime.RuntimeContext, invocation: *const 
 
 pub const StagedRecipe = struct { directory: []const u8, path: []const u8, fingerprint: []const u8 };
 
-pub fn stageRecipe(context: *runtime.RuntimeContext, source: []const u8) !StagedRecipe {
+pub fn stageRecipe(context: *runtime.RuntimeContext, source: []const u8, environ: std.process.Environ) !StagedRecipe {
     const a = context.allocator;
     var random: [16]u8 = undefined;
     context.io.random(&random);
     const stage = try std.fs.path.join(a, &.{ managed.local_cache, &std.fmt.bytesToHex(random, .lower) });
     try cwd().createDir(context.io, stage, .fromMode(0o700));
     errdefer cwd().deleteTree(context.io, stage) catch {};
+    try cwd().setFilePermissions(context.io, stage, .fromMode(0o700), .{});
     const fingerprint = try snapshot(context, source, stage);
     // Transfer only a new private snapshot, never the original recipe tree.
     const owner = (try pm.user_account.byName(a, "nobody")) orelse return error.BuildUserUnavailable;
     defer owner.deinit(a);
     const identity = try std.fmt.allocPrint(a, "{d}:{d}", .{ owner.uid, owner.gid });
-    const ownership = try std.process.run(a, context.io, .{ .argv = &.{ "/usr/bin/chown", "-R", "--no-dereference", "--", identity, stage } });
+    if (owner.uid == 0 or owner.gid == 0) return error.BuildUserUnavailable;
+    // Keep the root of the snapshot inaccessible until every descendant is
+    // transferred. Nobody cannot replace entries during the privileged walk.
+    const ownership = try std.process.run(a, context.io, .{ .argv = &.{ "/usr/bin/find", stage, "-depth", "-mindepth", "1", "-exec", "/usr/bin/chown", "--no-dereference", "--", identity, "{}", "+" } });
     defer a.free(ownership.stdout);
     defer a.free(ownership.stderr);
     if (ownership.term != .exited or ownership.term.exited != 0) return error.BuildOwnershipFailed;
+    var stage_dir = try cwd().openDir(context.io, stage, .{ .iterate = true, .follow_symlinks = false });
+    defer stage_dir.close(context.io);
+    try stage_dir.setOwner(context.io, owner.uid, owner.gid);
+    try managed.verifyWritableDirectory(a, context.io, environ, stage);
     return .{ .directory = stage, .path = try std.fs.path.join(a, &.{ stage, "PKGBUILD" }), .fingerprint = fingerprint };
 }
 
@@ -320,8 +340,13 @@ pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: boo
     var recipe_hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(recipe.path, &recipe_hash, .{});
     const source_cache = try std.fs.path.join(a, &.{ managed.home, "sources", &std.fmt.bytesToHex(recipe_hash, .lower) });
-    try pm.user_account.caller_io.makePath(a, context.io, environment.environ, source_cache);
-    const staged_recipe = try stageRecipe(context, source);
+    // Create these as the build account with explicit modes even under a
+    // restrictive inherited umask. Do not repair arbitrary existing trees.
+    for ([_][]const u8{ managed.home ++ "/sources", source_cache }) |directory| {
+        try pm.user_account.caller_io.run(a, context.io, environment.environ, &.{ "/usr/bin/mkdir", "-p", "-m", "700", "--", directory }, null, managed.home);
+        try managed.verifyWritableDirectory(a, context.io, environment.environ, directory);
+    }
+    const staged_recipe = try stageRecipe(context, source, environment.environ);
     const stage = staged_recipe.directory;
     const fingerprint = staged_recipe.fingerprint;
     var completed = false;
@@ -346,11 +371,14 @@ pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: boo
     {
         const original_environment = context.environment;
         const original_environ = context.environ;
+        const was_managed = context.managed_build_active;
+        context.managed_build_active = true;
         context.environment = &environment.map;
         context.environ = environment.environ;
         defer {
             context.environment = original_environment;
             context.environ = original_environ;
+            context.managed_build_active = was_managed;
         }
         if (try context.dispatch(&invocation.dispatch) != 0) return error.LocalBuildFailed;
     }
@@ -358,8 +386,9 @@ pub fn install(context: *runtime.RuntimeContext, recipe: Recipe, no_confirm: boo
     // The interactive native installer can return zero after cancellation.
     // Do not advance the receipt unless the installed record really changed.
     if (previous) |old| if (old.same(installed)) return error.LocalInstallationNotConfirmed;
-    const revision_path = try std.fs.path.join(a, &.{ stage, ".shelly-vcs.json" });
-    const data = try cwd().readFileAlloc(context.io, revision_path, a, .limited(1024 * 1024));
+    var revision_dir = try cwd().openDir(context.io, stage, .{ .follow_symlinks = false });
+    defer revision_dir.close(context.io);
+    const data = (try managed.readRegular(a, context.io, revision_dir, ".shelly-vcs.json", .limited(1024 * 1024))).bytes;
     const revisions = try std.json.parseFromSlice([]const Revision, a, data, .{ .allocate = .alloc_always });
     const record = Receipt{ .recipe = recipe.path, .fingerprint = fingerprint, .version = installed.version, .build_date = installed.build_date, .install_date = installed.install_date, .revisions = revisions.value };
     try atomicWrite(context, try receiptPath(context, recipe.name), try std.json.Stringify.valueAlloc(a, record, .{}));
@@ -668,7 +697,10 @@ test "local snapshots ignore manual builds and materialize safe file links" {
     var context: runtime.RuntimeContext = .{ .allocator = a, .io = t.io, .stdout = &output.writer, .stderr = &output.writer };
     try temporary.dir.createDirPath(t.io, "recipe/src/build");
     try temporary.dir.createDirPath(t.io, "recipe/pkg/demo");
+    try temporary.dir.createDirPath(t.io, "recipe/assets");
     try temporary.dir.createDirPath(t.io, "snapshot");
+    try temporary.dir.writeFile(t.io, .{ .sub_path = "recipe/assets/input", .data = "retained input" });
+    try temporary.dir.setFilePermissions(t.io, "recipe/assets/input", .fromMode(0o400), .{});
     try temporary.dir.writeFile(t.io, .{ .sub_path = "recipe/PKGBUILD", .data = "pkgname=demo\n" });
     try temporary.dir.writeFile(t.io, .{ .sub_path = "recipe/fix.patch", .data = "recipe input" });
     try temporary.dir.symLink(t.io, "fix.patch", "recipe/alias.patch", .{});
@@ -682,6 +714,10 @@ test "local snapshots ignore manual builds and materialize safe file links" {
     try t.expectEqualStrings("recipe input", copied);
     const stat = try temporary.dir.statFile(t.io, "snapshot/alias.patch", .{ .follow_symlinks = false });
     try t.expectEqual(.file, stat.kind);
+    const input_mode = (try temporary.dir.statFile(t.io, "snapshot/assets/input", .{})).permissions.toMode();
+    try t.expectEqual(@as(u32, 0o600), input_mode & 0o700);
+    const directory_mode = (try temporary.dir.statFile(t.io, "snapshot/assets", .{})).permissions.toMode();
+    try t.expectEqual(@as(u32, 0o700), directory_mode & 0o777);
     try t.expectError(error.FileNotFound, temporary.dir.statFile(t.io, "snapshot/src", .{}));
     try t.expectError(error.FileNotFound, temporary.dir.statFile(t.io, "snapshot/pkg", .{}));
     try t.expectError(error.FileNotFound, temporary.dir.statFile(t.io, "snapshot/demo-1-1-x86_64.pkg.tar.zst", .{}));

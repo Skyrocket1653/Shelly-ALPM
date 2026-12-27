@@ -250,9 +250,8 @@ pub fn runAsInvokingUser(
     defer identity.deinit(context.allocator);
     const home = try invokingUserHome(context, identity.username);
     defer context.allocator.free(home);
-    const executable = try std.process.executablePathAlloc(context.io, context.allocator);
-    const safe_executable: []const u8 = std.mem.trimEnd(u8, executable, " (deleted)");
-    defer context.allocator.free(executable);
+    const safe_executable = try context.executableForChild();
+    defer context.allocator.free(safe_executable);
     const home_environment = try std.fmt.allocPrint(context.allocator, "HOME={s}", .{home});
     defer context.allocator.free(home_environment);
     const config_environment = try userPathEnvironment(context, "XDG_CONFIG_HOME", home, ".config");
@@ -394,9 +393,8 @@ pub fn runAsInvokingUserCapture(
     defer identity.deinit(context.allocator);
     const home = try invokingUserHome(context, identity.username);
     defer context.allocator.free(home);
-    const executable_allocated = try std.process.executablePathAlloc(context.io, context.allocator);
-    defer context.allocator.free(executable_allocated);
-    const executable = std.mem.trimEnd(u8, executable_allocated, " (deleted)");
+    const executable = try context.executableForChild();
+    defer context.allocator.free(executable);
     const home_environment = try std.fmt.allocPrint(context.allocator, "HOME={s}", .{home});
     defer context.allocator.free(home_environment);
     const config_environment = try userPathEnvironment(context, "XDG_CONFIG_HOME", home, ".config");
@@ -543,7 +541,10 @@ fn buildInvokingUserArguments(
     bus_environment: []const u8,
     arguments: []const []const u8,
 ) ![]const []const u8 {
-    const result = try allocator.alloc([]const u8, arguments.len + 16);
+    const managed = std.mem.eql(u8, identity.username, "nobody");
+    if (managed and std.mem.eql(u8, identity.gid, "0")) return error.BuildUserUnavailable;
+    const extra: usize = if (managed) 1 else 0;
+    const result = try allocator.alloc([]const u8, arguments.len + 16 + extra);
     errdefer allocator.free(result);
     // setpriv drops to the caller's uid and gid and applies supplementary
     // groups through initgroups without opening a PAM session, so the child
@@ -557,20 +558,21 @@ fn buildInvokingUserArguments(
     result[0] = "/usr/bin/setpriv";
     result[1] = reuid;
     result[2] = regid;
-    result[3] = "--init-groups";
-    result[4] = "--";
-    result[5] = "/usr/bin/env";
-    result[6] = "-i";
-    result[7] = home_environment;
-    result[8] = config_environment;
-    result[9] = data_environment;
-    result[10] = cache_environment;
-    result[11] = bin_environment;
-    result[12] = runtime_environment;
-    result[13] = bus_environment;
-    result[14] = "PATH=" ++ PackageManager.process_runner.build_path.baseline;
-    result[15] = executable;
-    @memcpy(result[16..], arguments);
+    result[3] = if (managed) "--clear-groups" else "--init-groups";
+    if (managed) result[4] = "--no-new-privs";
+    result[4 + extra] = "--";
+    result[5 + extra] = "/usr/bin/env";
+    result[6 + extra] = "-i";
+    result[7 + extra] = home_environment;
+    result[8 + extra] = config_environment;
+    result[9 + extra] = data_environment;
+    result[10 + extra] = cache_environment;
+    result[11 + extra] = bin_environment;
+    result[12 + extra] = runtime_environment;
+    result[13 + extra] = bus_environment;
+    result[14 + extra] = "PATH=" ++ PackageManager.process_runner.build_path.baseline;
+    result[15 + extra] = executable;
+    @memcpy(result[16 + extra ..], arguments);
     return result;
 }
 

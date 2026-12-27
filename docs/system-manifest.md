@@ -10,6 +10,9 @@ application targets run with the specified NSS account credentials.
 [alpm]
 ignore = ["shelly-custom"]
 
+[alpm.aur]
+urls = ["https://aur.archlinux.org"]
+
 [alpm.prune]
 enabled = true
 keep_optional_dependencies = false
@@ -25,10 +28,10 @@ enabled = false
 paths = ["../../../pkgbuilds"]
 
 [[pkgs.boot]]
-repo = ["base", "core/linux", "linux-firmware", "git"]
+repo = ["base", { name = "linux", from = "core" }, "linux-firmware", "git"]
 
 [[pkgs.desktop]]
-aur = ["example-git"]
+aur = ["example-git", { name = "another-git", from = "https://aur.archlinux.org" }]
 # pkgbuild = ["umbriel-custom"]
 flatpak = [
     { id = "org.mozilla.firefox", remote = "flathub", users = ["system", "bluewy", "jason"] }
@@ -202,3 +205,13 @@ ALPM pruning policy.
 `%7C` remains URL content. Only confirmed package absence triggers a lookup on
 the next service. The chosen service supplies package metadata and Git origin.
 AUR updates report their source URL in previews.
+
+An explicit per-package `from` accepts a single AUR base URL or native
+repository name. It wins over the CLI and manifest default list. Ordinary
+strings use the CLI `--aur-urls` if supplied, then `[alpm.aur].urls`, then
+the system `AurUrls` configuration, whose default is the official AUR.
+An explicit source never falls back. Existing foreign package installations
+do not by themselves establish provenance; future build and update selection
+uses the declared source. Native repository pins remain explicit targets in
+full system upgrades and can trigger a reinstall or downgrade to the pinned
+repository's version.
