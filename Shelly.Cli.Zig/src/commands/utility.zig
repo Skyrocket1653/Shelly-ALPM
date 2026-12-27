@@ -98,14 +98,16 @@ fn execute(
 }
 
 fn generateDocs(context: *runtime.RuntimeContext) !u8 {
-    const manifest = try spec.Manifest.load(context.allocator);
+    const legacy = try spec.Manifest.load(context.allocator);
+    const manifest = try @import("../cli/source_first.zig").load(context.allocator, &legacy);
     try documentation.render(context.allocator, &manifest, context.stdout);
     return 0;
 }
 
 fn generateCompletions(context: *runtime.RuntimeContext, shell: completions.Shell) !u8 {
-    const manifest = try spec.Manifest.load(context.allocator);
-    try completions.render(&manifest, shell, context.stdout);
+    const legacy = try spec.Manifest.load(context.allocator);
+    const manifest = try @import("../cli/source_first.zig").load(context.allocator, &legacy);
+    try @import("../cli/source_completions.zig").render(&manifest, shell, context.stdout);
     return 0;
 }
 

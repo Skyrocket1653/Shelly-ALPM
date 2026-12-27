@@ -34,9 +34,9 @@ tests.
 ## AppImage checks during combined upgrades
 
 - [ ] Verify `shelly config get DisableAppImageUpdateCheck` returns `False` for a configuration without the new key.
-- [ ] Set `DisableAppImageUpdateCheck` to `true` and run `shelly upgrade all`: the preview omits AppImages, and execution performs no AppImage update check or upgrade.
-- [ ] Repeat with bare `shelly`, `shelly -U`, and `shelly upgrade standard --all`, including privilege elevation.
-- [ ] Verify `shelly upgrade appimage` and `shelly list-updates appimage` still check AppImages explicitly.
+- [ ] Set `DisableAppImageUpdateCheck` to `true` and run `shelly all update run`: the preview omits AppImages, and execution performs no AppImage update check or upgrade.
+- [ ] Repeat with `shelly all update run`, including privilege elevation. Bare `shelly` must only display help.
+- [ ] Verify `shelly appimage update run` and `shelly appimage update list` still check AppImages explicitly.
 - [ ] Restore `false` and verify combined upgrades include AppImages again; `--no-appimage` still skips them for one run.
 
 ## AppImage Upgrade All setting
@@ -49,10 +49,10 @@ tests.
 ## Flatpak checks during combined upgrades
 
 - [ ] Verify `shelly config get DisableFlatpakUpdateCheck` returns `False` for a configuration without the new key.
-- [ ] Set `DisableFlatpakUpdateCheck` to `true` and run `shelly upgrade all`: the preview omits Flatpak, and execution performs no Flatpak update check or upgrade.
-- [ ] Repeat with bare `shelly`, `shelly -U`, and `shelly upgrade standard --all`, including privilege elevation.
+- [ ] Set `DisableFlatpakUpdateCheck` to `true` and run `shelly all update run`: the preview omits Flatpak, and execution performs no Flatpak update check or upgrade.
+- [ ] Repeat with `shelly all update run`, including privilege elevation. Bare `shelly` must only display help.
 - [ ] Enable both `DisableFlatpakUpdateCheck` and `DisableAppImageUpdateCheck`; verify combined upgrades skip both backends.
-- [ ] Verify `shelly upgrade flatpak` and `shelly list-updates flatpak` still check Flatpak explicitly.
+- [ ] Verify `shelly flatpak update run` and `shelly flatpak update list` still check Flatpak explicitly.
 - [ ] Restore `false` and verify combined upgrades include Flatpak again when the backend is installed; `--no-flatpak` still skips it for one run.
 
 ## UI Testing (Shelly-UI)
@@ -68,7 +68,7 @@ tests.
 ### AppImage Environment Variables (#1719)
 
 - [ ] Open an installed AppImage and enter `WEBKIT_DISABLE_DMABUF_RENDERER=1` in Environment Variables, then select Save Environment.
-- [ ] Launch from the desktop menu and `shelly run appimage <name>`; confirm the variable reaches the application.
+- [ ] Launch from the desktop menu and `shelly appimage run <name>`; confirm the variable reaches the application.
 - [ ] Restart Shelly, sync one/all AppImages, update, and replace the AppImage with a newer filename; confirm the setting survives.
 - [ ] Add/edit/remove multiple lines, including an empty value (`KEY=`); verify duplicate or invalid keys prevent saving.
 - [ ] Navigate away with unsaved changes and return; confirm the draft remains. Back prompts to discard it.
@@ -87,7 +87,7 @@ shelly config appimage YARC --clear-env
 ### AppImage Launch Flags (#2314)
 
 - [ ] Open an installed AppImage, type launch parameters such as `--no-sandbox` into the Launch Flags field (the field accepts keyboard input), and select Save Launch Flags.
-- [ ] Launch from the desktop menu and `shelly run appimage <name>`; confirm the arguments reach the application.
+- [ ] Launch from the desktop menu and `shelly appimage run <name>`; confirm the arguments reach the application.
 - [ ] Restart Shelly, sync one/all AppImages, update, and replace the AppImage with a newer filename; confirm the arguments survive.
 - [ ] Edit the flags, navigate away without saving, and return; Back prompts to discard the unsaved draft.
 - [ ] While the flags field has unsaved changes, confirm Save, Sync, and Remove are disabled until the flags are saved or discarded.
@@ -137,7 +137,7 @@ shelly config appimage YARC --clear-args
 
 ### Dynamic AUR Sources
 
-- [ ] `shelly install aur gpu-screen-recorder-ui-git` resolves its `$(sed ...)` source URL and reaches normal Git source acquisition
+- [ ] `shelly aur install gpu-screen-recorder-ui-git` resolves its `$(sed ...)` source URL and reaches normal Git source acquisition
 - [ ] The PKGBUILD review warns before a `source=()` command substitution executes
 - [ ] Declining the PKGBUILD review executes no source command
 - [ ] A command substitution that resolves to a local source shows a supplemental related-file review before the file is copied
@@ -176,7 +176,7 @@ shelly config appimage YARC --clear-args
 
 - [ ] A base-only installation does not install `flatpak` or
   `shelly-flatpak-backend` as a required dependency
-- [ ] `shelly --help`, `shelly --version`, and completion generation work with
+- [ ] `shelly --help`, `shelly version`, and completion generation work with
   no backend installed
 - [ ] A direct Flatpak command explains that `shelly-flatpak-backend` and
   Flatpak must be installed
@@ -285,7 +285,7 @@ the session for the duration.
 ### Basic Commands
 
 - [ ] `shelly --help` displays help information
-- [ ] `shelly --version` shows correct version
+- [ ] `shelly version` shows correct version
 - [ ] Command syntax errors show helpful messages
 - [ ] Running `shelly` with no arguments still displays and confirms the combined upgrade plan
 - [ ] `shelly firefox` searches standard repositories and the AUR, while recognized commands and shortcodes retain their
@@ -308,14 +308,14 @@ Use disposable packages in a VM/container with an unused dependency and an
 unused optional dependency; keep another optional dependency required by a
 separate installed package.
 
-- [ ] `shelly -Rso <package>` lists the complete removal set, versions, and
+- [ ] `shelly alpm uninstall --opt-deps <package>` lists the complete removal set, versions, and
   total removed size before `Proceed with package removal? (Y/n)`.
 - [ ] The unused dependencies appear; the dependency still required elsewhere
   stays installed and does not appear in the removal plan.
 - [ ] `n`, Ctrl-D/EOF, and Ctrl-C cancel without removing packages or associated
   configuration. A subsequent transaction can acquire the database lock.
 - [ ] Enter and `y` remove the displayed packages.
-- [ ] `shelly remove standard --opt-deps <package>` behaves identically.
+- [ ] `shelly alpm uninstall --opt-deps <package>` behaves identically.
 - [ ] `-n`/`--no-confirm` displays the plan and removes packages without prompting.
 - [ ] AUR removal confirms before removal and cache cleanup; declining preserves
   both. GTK removal shows the plan and honors accept/cancel.
@@ -343,18 +343,18 @@ are skipped when unprivileged.
 
 - [ ] Configure custom base URL: `shelly config set AurUrl https://atoll.seafoam-labs.org`
 - [ ] Verify RPC search and package info queries against the configured base
-- [ ] Verify `shelly search aur --pkgbuild <pkg>` retrieves `PKGBUILD` via Git checkout instead of cgit
+- [ ] Verify `shelly aur search --pkgbuild <pkg>` retrieves `PKGBUILD` via Git checkout instead of cgit
 - [ ] Install normal package and split package from the custom base
 - [ ] Verify AUR dependency and provider resolution work against custom base
 - [ ] Verify list, list-updates, update, remove, and upgrade operations work with custom base
 - [ ] Verify aggregate commands (`upgrade all`, `list-updates all`) use custom base for their AUR branch
 - [ ] Verify elevated operations still use the invoking user's `AurUrl` setting
-- [ ] Verify `--aur-url` overrides the persistent `AurUrl` setting per command
+- [ ] Verify `--aur-urls` overrides the persistent `AurUrl` setting per command
 - [ ] Switch back to official base (`shelly config set AurUrl https://aur.archlinux.org`) and verify checkout origin replacement safeguard
 
 ### Sandboxed AUR Builds (Landlock)
 Requires a kernel with Landlock enabled (check `cat /sys/kernel/security/lsm`).
-- [ ] `shelly build --makesrcinfo --reviewed PKGBUILD > .SRCINFO` matches
+- [ ] `shelly alpm build --makesrcinfo --reviewed PKGBUILD > .SRCINFO` matches
   `makepkg --printsrcinfo` for PKGBUILDs without `pkgver()`, including
   split-package and architecture-specific fields
 - [ ] `--makesrcinfo` writes progress/review output to stderr and only SRCINFO
@@ -373,7 +373,7 @@ Requires a kernel with Landlock enabled (check `cat /sys/kernel/security/lsm`).
   preparation tools or failed source verification on stderr
 - [ ] A split PKGBUILD that conditionally appends an enabled member to
   `pkgname` builds that member when no `--package` selection is supplied
-- [ ] `shelly build --package <dynamic-member> PKGBUILD` builds only that
+- [ ] `shelly alpm build --package <dynamic-member> PKGBUILD` builds only that
   enabled member and rejects it when its condition evaluates false
 - [ ] With `[sandbox] enabled = true` in `shellybuild.conf`, a PKGBUILD whose
   `build()` runs `ls "$HOME"` fails that listing with "Permission denied" in
@@ -390,28 +390,28 @@ Requires a kernel with Landlock enabled (check `cat /sys/kernel/security/lsm`).
   `[sandbox] extra_read` / `extra_write`
 - [ ] A failing sandboxed step leaves a `[sandbox]` hint line in its build log
 
-### Build Installation (`shelly build --install`)
+### Build Installation (`shelly alpm build --install`)
 
 These install into the system package database; use a disposable package or
 machine.
 
-- [ ] `shelly build -s -l PKGBUILD` (or `shelly -Asl PKGBUILD`) synchronizes
+- [ ] `shelly alpm build -s -l PKGBUILD` synchronizes
   build dependencies, builds, and then installs the packages, mirroring
   `makepkg -si`
 - [ ] A split PKGBUILD whose members depend on each other installs every member
-  in one transaction, both through `shelly build --install` and through
-  `shelly install standard <archive>...`
-- [ ] `shelly build --install PKGBUILD` requests administrator credentials
+  in one transaction, both through `shelly alpm build --install` and through
+  `shelly repo install <archive>...`
+- [ ] `shelly alpm build --install PKGBUILD` requests administrator credentials
   before the build, builds unprivileged as the invoking user, and installs
   from the elevated coordinator after the build
-- [ ] `shelly build -i --install PKGBUILD` installs the exported artifacts from
+- [ ] `shelly alpm build -i --install PKGBUILD` installs the exported artifacts from
   the root coordinator; the guest never attempts a host install
-- [ ] `shelly build -si PKGBUILD` is rejected as an unrecognized argument
+- [ ] `shelly alpm build -si PKGBUILD` is rejected as an unrecognized argument
   (short options do not cluster); `-s -i` means sync plus isolated and `-s -l`
   means sync plus install
 - [ ] `--install` with `--json`, `--ui-mode`, `--review-only`, or `--makesrcinfo`
   exits `2` with "Cannot combine --install with ..." before building
-- [ ] In `shelly build -s --install`, a runtime dependency of the built package
+- [ ] In `shelly alpm build -s --install`, a runtime dependency of the built package
   that dependency synchronization installed survives the post-build cleanup;
   the cleanup reports "Could not remove build dependencies" instead of
   removing it
@@ -441,11 +441,9 @@ machine.
 
 ### Shell Completions
 
-- [ ] `shelly utility --completions bash|fish|zsh` writes each script
-- [ ] Shortcode tokens expand in a live shell (`shelly -Sa<tab>` offers
-  `-Sap` and `-Sad`; `shelly -N<tab>` offers `-N` and `-Na`)
-- [ ] Options complete after a shortcode (`shelly -U -<tab>` offers the
-  combined-upgrade options; `shelly -B -<tab>` offers the backup options)
+- [ ] `shelly utils completions bash|fish|zsh` writes each script
+- [ ] Source-first commands complete at each nested level (e.g. `shelly alpm ignore <tab>`). Compound shortcodes are rejected.
+- [ ] Options complete after a full command (e.g. `shelly all update run --<tab>`).
 
 **Note:** isolate the generated script from completions installed by an
 older package build before live-testing it. Fish lazily loads every
@@ -502,7 +500,7 @@ package first); for bash and zsh use a clean shell, and regenerate
 - [ ] With only a stale `~/.cache/Shelly/db/db.lck` present, `shelly utility
   --repair-db` runs without an elevation prompt, reports both the configured
   database lock path and the cache lock path, removes the cache lock, and a
-  following `shelly -P` succeeds; a present system `db.lck` still elevates
+  following `shelly all update list` succeeds; a present system `db.lck` still elevates
 - [ ] `zig build --build-file Shelly.Cli.Zig/build.zig isolated-build-test`
   passes under umasks `0022`, `0007`, `0027`, and `0077`, preserving reviewed
   file modes, guest traversal permissions, readable configuration, and the
@@ -639,7 +637,7 @@ Document any known issues that are being tracked:
 - [ ] Configure a reserved variable such as `PATH`, `CFLAGS`, or `BASH_ENV`, an
   invalid name, or a non-string value. Confirm failure before PKGBUILD execution,
   with the variable name in the diagnostic and its value absent.
-- [ ] Repeat with Landlock enabled and with `shelly build --isolated`. Confirm
+- [ ] Repeat with Landlock enabled and with `shelly alpm build --isolated`. Confirm
   configured values reach build steps, paths refer to the guest in isolated
   mode, and assignments grant no filesystem access or host mounts.
 
@@ -671,7 +669,7 @@ Document any known issues that are being tracked:
   update prints `[RESTARTED]service:<unit>` or
   `[RESTART_REQUIRED]service:<unit>|<reason>` accordingly.
 - [ ] Repeat with `[options] RestartPolicy = report` or
-  `shelly upgrade standard --restart-services=false`. Confirm every affected
+  `shelly repo update run --restart-services=false`. Confirm every affected
   unit is reported and no unit is restarted.
 - [ ] From a graphical session, upgrade `systemd-libs` and confirm
   `dbus-broker.service`, `systemd-logind.service`, and the display manager are
@@ -687,7 +685,7 @@ Document any known issues that are being tracked:
 - [ ] Upgrade unrelated packages after a previous upgrade left a service stale;
   confirm the stale service is not restarted again because its libraries did not
   change in the current transaction.
-- [ ] With restarts enabled, run `shelly upgrade all` so the ALPM transaction
+- [ ] With restarts enabled, run `shelly all update run` so the ALPM transaction
   replaces a library mapped by a safe unit and the AUR phase follows; confirm
   no `systemctl try-restart` runs while AUR, Flatpak, or AppImage phases are
   still in progress, and that `[RESTARTED]service:<unit>` and

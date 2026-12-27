@@ -139,7 +139,7 @@ pub const ShellyCli = struct {
     }
 
     pub fn get_packages(self: ShellyCli, show_hidden: bool) !std.json.Parsed([]PackageRow) {
-        const result = try self.run(&.{if (show_hidden) "-Ssvw" else "-Ssv"});
+        const result = try self.run(if (show_hidden) &.{ "repo", "search", "--show-hidden" } else &.{ "repo", "search" });
         defer self.allocator.free(result.stdout);
         defer self.allocator.free(result.stderr);
 
@@ -147,7 +147,7 @@ pub const ShellyCli = struct {
     }
 
     pub fn get_installed_packages(self: ShellyCli) !std.json.Parsed([]PackageRow) {
-        const result = try self.run(&.{"-Ls"});
+        const result = try self.run(&.{ "alpm", "query", "list" });
         defer self.allocator.free(result.stdout);
         defer self.allocator.free(result.stderr);
 
@@ -155,7 +155,7 @@ pub const ShellyCli = struct {
     }
 
     pub fn isPackageInstalled(self: ShellyCli, name: []const u8) !bool {
-        const result = try self.run(&.{ "-Ssi", name });
+        const result = try self.run(&.{ "alpm", "query", "search", name });
         defer self.allocator.free(result.stdout);
         defer self.allocator.free(result.stderr);
 
@@ -174,7 +174,7 @@ pub const ShellyCli = struct {
     }
 
     pub fn getInstalledFlatpaks(self: ShellyCli) !std.json.Parsed([]Flatpak) {
-        const result = try self.run(&.{"-Lf"});
+        const result = try self.run(&.{ "flatpak", "query", "list" });
         defer self.allocator.free(result.stdout);
         defer self.allocator.free(result.stderr);
 
@@ -207,7 +207,7 @@ pub const ShellyCli = struct {
     }
 
     pub fn get_package_details(self: ShellyCli, name: []const u8) !std.json.Parsed(Package) {
-        const result = try self.run(&.{ "-Ssdi", name });
+        const result = try self.run(&.{ "alpm", "query", "info", name });
         defer self.allocator.free(result.stdout);
         defer self.allocator.free(result.stderr);
 
@@ -318,7 +318,7 @@ pub const ShellyCli = struct {
         var argv: std.ArrayListUnmanaged([]const u8) = .empty;
         defer argv.deinit(self.allocator);
 
-        try argv.append(self.allocator, "-P");
+        try argv.appendSlice(self.allocator, &.{ "all", "update", "list" });
 
         if (runtime.config) |cfg_service| {
             if (cfg_service.get()) |cfg| {

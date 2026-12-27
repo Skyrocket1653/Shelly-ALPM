@@ -21,7 +21,7 @@ pub fn installInterruptHandler(graceful: bool) void {
 }
 
 fn handleInterrupt(signal: std.posix.SIG) callconv(.c) void {
-    received_signal.store(@intCast(@intFromEnum(signal)), .release);
+    received_signal.store(@intCast(@backingInt(signal)), .release);
     _ = received_signal_count.fetchAdd(1, .acq_rel);
     if (!graceful_cancellation.load(.acquire)) {
         const message = "\nOperation cancelled.\n";
@@ -36,7 +36,7 @@ pub fn wasInterrupted() bool {
 
 pub fn receivedSignal() ?std.posix.SIG {
     const value = received_signal.load(.acquire);
-    return if (value == 0) null else @enumFromInt(value);
+    return if (value == 0) null else @fromBackingInt(@intCast(value));
 }
 
 pub fn interruptionCount() u8 {
@@ -71,11 +71,11 @@ fn argumentsSelectLongFormBuild(arguments: []const []const u8) bool {
     var index: usize = 0;
     while (index < arguments.len) {
         const argument = arguments[index];
-        if (std.mem.eql(u8, argument, "--aur-url")) {
+        if ((std.mem.eql(u8, argument, "--aur-url") or std.mem.eql(u8, argument, "--aur-urls"))) {
             index += 2;
             continue;
         }
-        if (std.mem.startsWith(u8, argument, "--aur-url=")) {
+        if ((std.mem.startsWith(u8, argument, "--aur-url=") or std.mem.startsWith(u8, argument, "--aur-urls="))) {
             index += 1;
             continue;
         }

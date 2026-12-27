@@ -15,8 +15,9 @@ pub fn render(
     command: *const spec.Command,
     writer: *Writer,
 ) !void {
+    if (manifest.source_first) return renderSource(allocator, manifest, command, writer);
     if (!command.hidden) {
-        const action_branch = isActionBranch(manifest, command);
+        const action_branch = !manifest.source_first and isActionBranch(manifest, command);
         const standalone_default = standaloneDefaultChild(manifest, command);
         const detail_command = standalone_default orelse command;
         if (detail_command.description) |description|
@@ -118,6 +119,106 @@ pub fn render(
         try writeCommandExamples(allocator, manifest, command, writer);
     }
     try writer.writeByte('\n');
+}
+
+fn renderSource(
+    allocator: std.mem.Allocator,
+    manifest: *const spec.Manifest,
+    command: *const spec.Command,
+    writer: *Writer,
+) !void {
+    if (command.hidden) return;
+    if (command.description) |description| try writer.print("{s}\n\n", .{description});
+    try renderSourceUsage(allocator, command, writer);
+
+    var rows: std.ArrayList(Row) = .empty;
+    for (manifest.commands) |child| {
+        if (child.hidden or !isChildOf(&child, command)) continue;
+        try rows.append(allocator, .{ .label = child.name, .description = child.description orelse "" });
+    }
+    if (rows.items.len > 0) {
+        try writer.writeAll("\nCommands:\n");
+        try writeRows(writer, rows.items);
+    }
+    rows.clearRetainingCapacity();
+    for (command.arguments) |argument| {
+        try rows.append(allocator, .{
+            .label = try sourceArgumentLabel(allocator, argument),
+            .description = try withChoices(allocator, argument.description orelse "", argument.choices),
+        });
+    }
+    if (rows.items.len > 0) {
+        try writer.writeAll("\nArguments:\n");
+        try writeRows(writer, rows.items);
+    }
+    rows.clearRetainingCapacity();
+    for (command.options) |option| {
+        if (!option.hidden) try appendSourceOption(allocator, &rows, option);
+    }
+    if (command != manifest.root()) {
+        for (manifest.root().options) |option| {
+            if (!option.hidden and option.recursive) try appendSourceOption(allocator, &rows, option);
+        }
+    }
+    if (rows.items.len > 0) {
+        try writer.writeAll("\nOptions:\n");
+        try writeRows(writer, rows.items);
+    }
+    try writer.writeByte('\n');
+}
+
+pub fn renderSourceUsage(allocator: std.mem.Allocator, command: *const spec.Command, writer: *Writer) !void {
+    try writer.print("Usage: {s} [OPTIONS]", .{command.path});
+    if (command.isBranch) try writer.writeAll(" <COMMAND>");
+    for (command.arguments) |argument|
+        try writer.print(" {s}", .{try sourceArgumentLabel(allocator, argument)});
+    try writer.writeByte('\n');
+}
+
+fn upperName(allocator: std.mem.Allocator, name: []const u8) ![]const u8 {
+    const upper = try allocator.dupe(u8, name);
+    for (upper) |*byte| byte.* = std.ascii.toUpper(byte.*);
+    return upper;
+}
+
+pub fn sourceArgumentLabel(allocator: std.mem.Allocator, argument: spec.Argument) ![]const u8 {
+    const optional = argument.minimumArity == 0;
+    const repeated = argument.maximumArity == null or argument.maximumArity.? > 1;
+    return std.fmt.allocPrint(allocator, "{s}{s}{s}{s}", .{
+        if (optional) "[" else "<",
+        try upperName(allocator, argument.name),
+        if (optional) "]" else ">",
+        if (repeated) "..." else "",
+    });
+}
+
+pub fn sourceOptionLabel(allocator: std.mem.Allocator, option: spec.Option) ![]const u8 {
+    // Reuse the catalog's alias ordering; only value metavariables change case.
+    const label = try optionLabel(allocator, option);
+    if (std.mem.indexOfScalar(u8, label, '<')) |start| {
+        const end = start + (std.mem.indexOfScalar(u8, label[start..], '>') orelse return label);
+        const upper = try allocator.dupe(u8, label);
+        for (upper[start + 1 .. end]) |*byte| byte.* = std.ascii.toUpper(byte.*);
+        return upper;
+    }
+    return label;
+}
+
+fn withChoices(allocator: std.mem.Allocator, description: []const u8, choices: []const []const u8) ![]const u8 {
+    if (choices.len == 0) return description;
+    const joined = try std.mem.join(allocator, ", ", choices);
+    return std.fmt.allocPrint(allocator, "{s} [possible values: {s}]", .{ description, joined });
+}
+
+fn appendSourceOption(allocator: std.mem.Allocator, rows: *std.ArrayList(Row), option: spec.Option) !void {
+    var description = option.description orelse "";
+    if (option.hasExplicitDefault) {
+        description = try std.fmt.allocPrint(allocator, "{s} [default: {s}]", .{ description, try formatDefault(allocator, option.defaultValue) });
+    }
+    try rows.append(allocator, .{
+        .label = try sourceOptionLabel(allocator, option),
+        .description = try withChoices(allocator, description, option.choices),
+    });
 }
 
 fn isActionBranch(manifest: *const spec.Manifest, command: *const spec.Command) bool {

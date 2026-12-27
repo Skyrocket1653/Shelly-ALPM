@@ -71,7 +71,7 @@ Flag and host arrays are joined with spaces only when a child process is launche
 
 Supported package options are `strip`, `docs`, `libtool`, `staticlibs`, `emptydirs`, `zipman`, `purge`, `debug`, `lto`, `autodeps`, `buildflags`, and `makeflags`. Content tidy operations currently implement stripping and standard purge cleanup.
 
-`purge` is enabled by default. Before writing package metadata and the archive, it removes `usr/info/dir` and `usr/share/info/dir` relative to `$pkgdir`, plus non-directory entries named `.packlist` or matching `*.pod` anywhere in that package tree. Directories are preserved, and cleanup does not follow symlinks. PKGBUILD `options=('!purge')` disables this cleanup, including when set inside a split-package function. Purge runs independently of `strip`, so `!strip` does not disable it. Custom `PURGE_TARGETS` and makepkg shell configuration are not read by the native builder. This behavior also applies to `shelly build --isolated`.
+`purge` is enabled by default. Before writing package metadata and the archive, it removes `usr/info/dir` and `usr/share/info/dir` relative to `$pkgdir`, plus non-directory entries named `.packlist` or matching `*.pod` anywhere in that package tree. Directories are preserved, and cleanup does not follow symlinks. PKGBUILD `options=('!purge')` disables this cleanup, including when set inside a split-package function. Purge runs independently of `strip`, so `!strip` does not disable it. Custom `PURGE_TARGETS` and makepkg shell configuration are not read by the native builder. This behavior also applies to `shelly alpm build --isolated`.
 
 ## Source cache
 
@@ -121,7 +121,7 @@ for example `Architecture = x86_64 x86_64_v3`.
 ## Package compression
 
 Set `package.compression_level` to an integer from 1 to 5, or override it for
-one invocation with `shelly build --compression-level 3`. The CLI overrides the
+one invocation with `shelly alpm build --compression-level 3`. The CLI overrides the
 user configuration, which overrides the system configuration. Omitting the
 setting everywhere preserves the compression library's defaults; level 3 is a
 recommended explicit starting point, not a new default.
@@ -192,7 +192,7 @@ include compression and decoding times and peak RSS for each case.
 
 Every native build starts with a deterministic PATH rather than inheriting the
 terminal or elevated coordinator's PATH. This includes GUI AUR builds, standalone
-`shelly build`, `--sync-deps` children, metadata review, and `.SRCINFO` generation.
+`shelly alpm build`, `--sync-deps` children, metadata review, and `.SRCINFO` generation.
 The baseline is:
 
 ```text
@@ -224,7 +224,7 @@ PKGBUILD functions can still change PATH themselves.
 now be listed in `build.extra_path`. External makepkg and clean-chroot commands
 retain their existing environment policy.
 
-For `shelly build --isolated`, additions are carried into the guest configuration
+For `shelly alpm build --isolated`, additions are carried into the guest configuration
 and must also exist inside that root. Host directories are not mounted merely
 because they appear in `extra_path`. When Landlock sandboxing is enabled, PATH
 configuration does not grant filesystem access: custom toolchains outside the
@@ -287,7 +287,7 @@ The following names are reserved and cause a configuration error:
 Validation diagnostics identify the variable without printing its value.
 PKGBUILD code can read these values and may print them in its own output.
 
-For `shelly build --isolated`, the effective table is serialized into the guest
+For `shelly alpm build --isolated`, the effective table is serialized into the guest
 configuration and applied to the unprivileged guest builder. Paths refer to the
 guest filesystem; assigning a path does not mount a host directory. With
 Landlock enabled, assignments grant no additional filesystem access; configure

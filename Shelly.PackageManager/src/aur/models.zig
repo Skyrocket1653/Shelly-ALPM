@@ -5,6 +5,7 @@ pub const Package = struct {
     name: []u8,
     package_base_id: i64 = 0,
     package_base: []u8,
+    aur_base: ?[]u8 = null,
     version: []u8,
     description: ?[]u8 = null,
     url: ?[]u8 = null,
@@ -32,6 +33,7 @@ pub const Package = struct {
     pub fn deinit(self: *Package, allocator: std.mem.Allocator) void {
         allocator.free(self.name);
         allocator.free(self.package_base);
+        freeOptional(allocator, self.aur_base);
         allocator.free(self.version);
         freeOptional(allocator, self.description);
         freeOptional(allocator, self.url);
@@ -164,6 +166,7 @@ pub const Update = struct {
     url: []u8,
     package_base: []u8,
     description: []u8,
+    aur_base: ?[]u8 = null,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -201,6 +204,7 @@ pub const Update = struct {
         allocator.free(self.url);
         allocator.free(self.package_base);
         allocator.free(self.description);
+        freeOptional(allocator, self.aur_base);
         self.* = undefined;
     }
 

@@ -60,6 +60,7 @@ pub const AppImageUpdate = struct {
 };
 
 pub const AurUpdate = struct {
+    aur_base: []const u8 = "",
     name: []const u8,
     version: []const u8,
     new_version: []const u8,
@@ -464,6 +465,7 @@ fn writeAurJson(json: *std.json.Stringify, update: AurUpdate) !void {
     try field(json, "DownloadSize", update.download_size);
     try field(json, "Url", update.url);
     try field(json, "PackageBase", update.package_base);
+    try field(json, "AurBase", update.aur_base);
     try field(json, "Description", update.description);
     try json.endObject();
 }
@@ -568,16 +570,17 @@ fn writeAurPlain(context: *runtime.RuntimeContext, updates: []const AurUpdate) !
             "No Description Available"
         else
             truncate(update.description, 50);
-        const cells = try allocator.alloc([]const u8, 4);
+        const cells = try allocator.alloc([]const u8, 5);
         cells[0] = update.name;
         cells[1] = update.version;
         cells[2] = update.new_version;
-        cells[3] = description;
+        cells[3] = update.aur_base;
+        cells[4] = description;
         row.* = cells;
     }
     try table.write(
         context,
-        &.{ "Name", "Installed", "Available", "Description" },
+        &.{ "Name", "Installed", "Available", "AUR source", "Description" },
         rows,
     );
     const message = try std.fmt.allocPrint(allocator, "AUR Total: {d} packages need updates", .{updates.len});
@@ -775,6 +778,7 @@ fn runAur(context: *runtime.RuntimeContext, options: CheckOptions) !Result {
             .download_size = native.download_size,
             .url = try allocator.dupe(u8, native.url),
             .package_base = try allocator.dupe(u8, native.package_base),
+            .aur_base = try allocator.dupe(u8, native.aur_base orelse ""),
             .description = try allocator.dupe(u8, native.description),
         };
     }

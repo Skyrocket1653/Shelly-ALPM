@@ -106,7 +106,7 @@ use `shelly_migrate`, not hand-written `xdata`. Other xdata remains unchanged.
 Generate metadata with Shelly, replacing `.SRCINFO` only after success:
 
 ```bash
-shelly build ./PKGBUILD --makesrcinfo > .SRCINFO.new && mv .SRCINFO.new .SRCINFO
+shelly alpm build ./PKGBUILD --makesrcinfo > .SRCINFO.new && mv .SRCINFO.new .SRCINFO
 ```
 
 The verified archive is authoritative; repository metadata need not carry these

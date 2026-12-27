@@ -3,7 +3,7 @@ const diagnostics = @import("diagnostics");
 const builtin = @import("builtin");
 const help = @import("help.zig");
 const parser = @import("parser.zig");
-const shortcodes = @import("shortcodes.zig");
+
 const spec = @import("spec.zig");
 const runtime = @import("../runtime/context.zig");
 const PackageManager = @import("PackageManager");
@@ -12,43 +12,134 @@ pub const sandbox_wrapper_argument = PackageManager.builder.sandbox.wrapper_argu
 
 pub fn run(context: *runtime.RuntimeContext, arguments: []const []const u8) !u8 {
     const manifest = try spec.Manifest.load(context.allocator);
-    const translation = try shortcodes.translate(context.allocator, &manifest, arguments);
-    return switch (translation) {
-        .unchanged => |value| runTranslated(context, &manifest, value),
-        .translated => |value| runTranslated(context, &manifest, value),
-        .expanded => |values| runExpanded(context, &manifest, values),
-        .failure => |message| {
-            try context.stderr.print("{s}\n", .{message});
-            return 1;
+    const public = try @import("source_first.zig").load(context.allocator, &manifest);
+    const outcome = try parser.parse(context.allocator, &public, arguments);
+    return switch (outcome) {
+        .help => |command| renderHelp(context, &public, command),
+        .version => |globals| printVersion(context, &public, globals.json),
+        .dispatch => |invocation| blk: {
+            if (std.mem.eql(u8, invocation.command.path, "shelly version"))
+                break :blk printVersion(context, &public, invocation.globals.json);
+            const translated = try @import("source_first.zig").translate(context.allocator, &manifest, invocation);
+            break :blk dispatchPublic(context, &translated, invocation.command.path);
+        },
+        .failure => |failure| blk: {
+            // Keep explicit legacy operation names for existing UI/automation
+            // clients; never activate implicit search or shortcode expansion.
+            if (explicitLegacyAction(&manifest, &public, arguments)) {
+                const old = try parser.parse(context.allocator, &manifest, arguments);
+                if (old == .dispatch and old.dispatch.command != manifest.root()) {
+                    const relative = old.dispatch.command.parentPath orelse "";
+                    if (!std.mem.eql(u8, relative, manifest.binary))
+                        break :blk context.dispatch(&old.dispatch);
+                }
+                if (old == .help) break :blk renderHelp(context, &manifest, old.help);
+            }
+            break :blk renderFailure(context, &public, failure);
         },
     };
 }
 
-fn runTranslated(
-    context: *runtime.RuntimeContext,
-    manifest: *const spec.Manifest,
-    arguments: []const []const u8,
-) !u8 {
-    const outcome = try parser.parse(context.allocator, manifest, arguments);
-    return switch (outcome) {
-        .help => |command| renderHelp(context, manifest, command),
-        .version => |globals| printVersion(context, manifest, globals.json),
-        .dispatch => |invocation| context.dispatch(&invocation),
-        .failure => |failure| renderFailure(context, manifest, failure),
-    };
+fn explicitLegacyAction(manifest: *const spec.Manifest, public: *const spec.Manifest, args: []const []const u8) bool {
+    var index: usize = 0;
+    while (index < args.len) : (index += 1) {
+        const token = args[index];
+        if (std.mem.eql(u8, token, "--")) return false;
+        if (!std.mem.startsWith(u8, token, "-")) {
+            // A public command's parse failure must never fall back to the
+            // more permissive legacy grammar (including shared config/keyring).
+            return public.findChild(public.root(), token) == null and manifest.findChild(manifest.root(), token) != null;
+        }
+        const split = std.mem.indexOfScalar(u8, token, '=');
+        const name = if (split) |position| token[0..position] else token;
+        const option = manifest.findOption(manifest.root(), name) orelse return false;
+        if (split == null) {
+            if (std.mem.eql(u8, option.type, "string")) {
+                index += 1;
+            } else if (std.mem.eql(u8, option.type, "bool") and index + 1 < args.len) {
+                if (std.ascii.eqlIgnoreCase(args[index + 1], "true") or std.ascii.eqlIgnoreCase(args[index + 1], "false")) index += 1;
+            }
+        }
+    }
+    return false;
 }
 
-fn runExpanded(
-    context: *runtime.RuntimeContext,
-    manifest: *const spec.Manifest,
-    arguments: []const []const []const u8,
-) !u8 {
-    var exit_code: u8 = 0;
-    for (arguments) |current| {
-        const current_exit_code = try runTranslated(context, manifest, current);
-        if (current_exit_code != 0 and exit_code == 0) exit_code = current_exit_code;
+/// Keep the GUI's framed JSON ABI unchanged; normalize public query output only.
+fn dispatchPublic(context: *runtime.RuntimeContext, invocation: *const parser.Invocation, path: []const u8) !u8 {
+    if (!invocation.globals.json or invocation.globals.ui_mode or
+        (std.mem.indexOf(u8, path, " query ") == null and
+            !std.mem.endsWith(u8, path, " search") and !std.mem.endsWith(u8, path, " info") and
+            !std.mem.endsWith(u8, path, " update list")))
+        return context.dispatch(invocation);
+
+    var buffer = std.Io.Writer.Allocating.init(context.allocator);
+    defer buffer.deinit();
+    const previous = context.stdout;
+    context.stdout = &buffer.writer;
+    defer context.stdout = previous;
+    const code = try context.dispatch(invocation);
+    const raw = buffer.writer.buffered();
+    if (code != 0) {
+        try previous.writeAll(raw);
+        return code;
     }
-    return exit_code;
+    var parsed = std.json.parseFromSlice(std.json.Value, context.allocator, raw, .{}) catch {
+        try previous.writeAll(raw);
+        return code;
+    };
+    defer parsed.deinit();
+    var long = false;
+    var raw_output = false;
+    for (invocation.options) |option| {
+        if (std.mem.eql(u8, option.value orelse "true", "false")) continue;
+        if (std.mem.eql(u8, option.name, "--long")) long = true;
+        if (std.mem.eql(u8, option.name, "--raw")) raw_output = true;
+    }
+    var json: std.json.Stringify = .{ .writer = previous, .options = .{ .whitespace = if (long and !raw_output) .indent_2 else .minified } };
+    if (std.mem.eql(u8, path, "shelly all update list") and parsed.value == .object) {
+        try json.beginObject();
+        var it = parsed.value.object.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            try json.objectField(if (std.mem.eql(u8, key, "Packages")) "repo" else if (std.mem.eql(u8, key, "AppImage")) "appimage" else if (std.mem.eql(u8, key, "Aur")) "aur" else if (std.mem.eql(u8, key, "Flatpak")) "flatpak" else key);
+            try writeSnakeJson(context.allocator, &json, entry.value_ptr.*);
+        }
+        try json.endObject();
+    } else {
+        try writeSnakeJson(context.allocator, &json, parsed.value);
+    }
+    try previous.writeByte('\n');
+    return code;
+}
+
+fn writeSnakeJson(allocator: std.mem.Allocator, json: *std.json.Stringify, value: std.json.Value) anyerror!void {
+    switch (value) {
+        .object => |object| {
+            try json.beginObject();
+            var it = object.iterator();
+            while (it.next()) |entry| {
+                const key = entry.key_ptr.*;
+                var name: std.ArrayList(u8) = .empty;
+                defer name.deinit(allocator);
+                for (key, 0..) |c, index| {
+                    if (index > 0 and std.ascii.isUpper(c) and
+                        (std.ascii.isLower(key[index - 1]) or
+                            (index + 1 < key.len and std.ascii.isLower(key[index + 1]))))
+                        try name.append(allocator, '_');
+                    try name.append(allocator, std.ascii.toLower(c));
+                }
+                try json.objectField(if (std.mem.eql(u8, key, "UpdateURl")) "update_url" else name.items);
+                try writeSnakeJson(allocator, json, entry.value_ptr.*);
+            }
+            try json.endObject();
+        },
+        .array => |array| {
+            try json.beginArray();
+            for (array.items) |entry| try writeSnakeJson(allocator, json, entry);
+            try json.endArray();
+        },
+        else => try json.write(value),
+    }
 }
 
 fn renderHelp(
@@ -115,10 +206,16 @@ fn renderFailure(
     manifest: *const spec.Manifest,
     failure: parser.Failure,
 ) !u8 {
-    try context.stderr.print("{s}\n\n", .{failure.message});
-    if (failure.leading_help_newline) try context.stdout.writeByte('\n');
-    try help.render(context.allocator, manifest, failure.help_command, context.stdout);
-    return 1;
+    // Parser failures are diagnostics, never normal command output.
+    try context.stderr.print("error: {s}\n\n", .{failure.message});
+    if (failure.help_command.isBranch) {
+        try help.render(context.allocator, manifest, failure.help_command, context.stderr);
+    } else {
+        try help.renderSourceUsage(context.allocator, failure.help_command, context.stderr);
+        try context.stderr.writeByte('\n');
+    }
+    try context.stderr.print("For more information, try '{s} --help'.\n", .{failure.help_command.path});
+    return 2;
 }
 
 /// Entry point for the re-executed Landlock sandbox wrapper. Applies the
@@ -223,7 +320,7 @@ fn buildPosixArgv(
     return argv[0..args.len :null];
 }
 
-test "no arguments dispatch upgrade all through the injected runtime" {
+test "no arguments show help without upgrading" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
@@ -251,8 +348,8 @@ test "no arguments dispatch upgrade all through the injected runtime" {
         }.dispatch },
     };
 
-    try std.testing.expectEqual(@as(u8, 37), try run(&context, &.{}));
-    try std.testing.expect(observed);
+    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{}));
+    try std.testing.expect(!observed);
 }
 
 test "version remains human-readable unless JSON capabilities are requested" {
@@ -269,14 +366,14 @@ test "version remains human-readable unless JSON capabilities are requested" {
         .stderr = &stderr.writer,
     };
 
-    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{"--version"}));
+    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{"version"}));
     const manifest = try spec.Manifest.load(arena.allocator());
     const expected_plain = try std.fmt.allocPrint(arena.allocator(), "{s}\n", .{manifest.informationalVersion});
     try std.testing.expectEqualStrings(expected_plain, stdout.writer.buffered());
     try std.testing.expectEqual(@as(usize, 0), stderr.writer.buffered().len);
 
     stdout.writer.end = 0;
-    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{ "--version", "--json" }));
+    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{ "version", "--json" }));
     var parsed = try std.json.parseFromSlice(std.json.Value, arena.allocator(), stdout.writer.buffered(), .{});
     defer parsed.deinit();
     try std.testing.expect(parsed.value == .object);
@@ -308,26 +405,53 @@ test "help and parser errors bypass dispatch" {
         .stderr = &stderr.writer,
     };
 
-    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{ "search", "standard", "--help" }));
-    try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "shelly search standard [<package>]") != null);
+    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{ "repo", "search", "--help" }));
+    try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "shelly repo search [OPTIONS] [PACKAGE]") != null);
 
     stdout.writer.end = 0;
-    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{"-Sah"}));
-    try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "shelly search aur <query>...") != null);
+    stderr.writer.end = 0;
+    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{ "help", "alpm", "build" }));
+    try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "Usage: shelly alpm build [OPTIONS] [PKGBUILD]") != null);
+    try std.testing.expectEqual(@as(usize, 0), stderr.writer.buffered().len);
+
+    stdout.writer.end = 0;
+    try std.testing.expectEqual(@as(u8, 2), try run(&context, &.{ "alpm", "build", "--does-not-exist" }));
+    try std.testing.expect(std.mem.indexOf(u8, stderr.writer.buffered(), "error: Unexpected option '--does-not-exist'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, stderr.writer.buffered(), "Usage: shelly alpm build [OPTIONS] [PKGBUILD]") != null);
+    try std.testing.expectEqual(@as(usize, 0), stdout.writer.buffered().len);
+
+    stdout.writer.end = 0;
+    try std.testing.expectEqual(@as(u8, 2), try run(&context, &.{"-Sah"}));
+    try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "shelly search aur <query>...") == null);
     try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "AurManager.searchPackages") == null);
     try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "Implementation:") == null);
 
     stdout.writer.end = 0;
-    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{"-Iah"}));
-    try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "shelly install aur [<packages>...]") != null);
+    try std.testing.expectEqual(@as(u8, 2), try run(&context, &.{"-Iah"}));
+    try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "shelly install aur [<packages>...]") == null);
     try std.testing.expect(std.mem.indexOf(u8, stdout.writer.buffered(), "AurManager.installPackages") == null);
 
     stdout.writer.end = 0;
-    try std.testing.expectEqual(@as(u8, 1), try run(&context, &.{ "config", "get" }));
+    try std.testing.expectEqual(@as(u8, 2), try run(&context, &.{ "config", "get" }));
     try std.testing.expect(std.mem.indexOf(u8, stderr.writer.buffered(), "Command 'shelly config get' requires 'key'") != null);
+
+    // Public failures cannot be rescued by the legacy recursive globals.
+    for ([_][]const []const u8{
+        &.{ "config", "list", "--no-confirm" },
+        &.{ "--no-confirm", "config", "list" },
+        &.{ "config", "--json" },
+        &.{ "repo", "search", "minecraft", "--no-confirm" },
+        &.{"minecraft"},
+    }) |args| {
+        stdout.writer.end = 0;
+        stderr.writer.end = 0;
+        try std.testing.expectEqual(@as(u8, 2), try run(&context, args));
+        try std.testing.expect(std.mem.indexOf(u8, stderr.writer.buffered(), "Usage:") != null);
+        try std.testing.expectEqual(@as(usize, 0), stdout.writer.buffered().len);
+    }
 }
 
-test "combined search shortcodes dispatch each selected type and route modifiers" {
+test "combined search shortcodes are rejected" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var stdout = std.Io.Writer.Allocating.init(std.testing.allocator);
@@ -365,11 +489,11 @@ test "combined search shortcodes dispatch each selected type and route modifiers
         }.dispatch },
     };
 
-    try std.testing.expectEqual(@as(u8, 0), try run(&context, &.{ "-Ssafv", "firefox" }));
-    try std.testing.expectEqual(@as(usize, 3), capture.calls);
+    try std.testing.expectEqual(@as(u8, 2), try run(&context, &.{ "-Ssafv", "firefox" }));
+    try std.testing.expectEqual(@as(usize, 0), capture.calls);
 }
 
-test "old type-first and implicit-standard inputs are rejected without rewriting" {
+test "implicit-standard input and missing package arguments are rejected" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var stdout = std.Io.Writer.Allocating.init(std.testing.allocator);
@@ -383,8 +507,8 @@ test "old type-first and implicit-standard inputs are rejected without rewriting
         .stderr = &stderr.writer,
     };
 
-    try std.testing.expectEqual(@as(u8, 1), try run(&context, &.{ "aur", "install", "pkg" }));
+    try std.testing.expectEqual(@as(u8, 2), try run(&context, &.{ "aur", "install" }));
     stdout.writer.end = 0;
     stderr.writer.end = 0;
-    try std.testing.expectEqual(@as(u8, 1), try run(&context, &.{ "install", "pkg" }));
+    try std.testing.expectEqual(@as(u8, 2), try run(&context, &.{ "install", "pkg" }));
 }

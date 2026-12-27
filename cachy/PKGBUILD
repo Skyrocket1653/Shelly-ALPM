@@ -88,11 +88,11 @@ build() {
      -Dcpu=baseline \
      -Doptimize=small)
 
-  ./out-cli/bin/shelly utility --completions bash > shelly.bash
-  ./out-cli/bin/shelly utility --completions fish > shelly.fish
-  ./out-cli/bin/shelly utility --completions zsh  > _shelly
+  ./out-cli/bin/shelly utils completions bash > shelly.bash
+  ./out-cli/bin/shelly utils completions fish > shelly.fish
+  ./out-cli/bin/shelly utils completions zsh  > _shelly
 
-  ./out-cli/bin/shelly utility --docs | go-md2man > shelly.1
+  ./out-cli/bin/shelly utils docs | go-md2man > shelly.1
   sed -i "s|^\\.TH .*|.TH \"SHELLY\" \"1\" \"\" \"Shelly ${pkgver}\" \"Shelly CLI Manual\"|" shelly.1
   printf '\n.SH AUTHORS\nSeafoam Labs.\n' >> shelly.1
 

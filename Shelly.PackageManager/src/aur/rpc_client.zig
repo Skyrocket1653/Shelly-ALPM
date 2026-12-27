@@ -44,6 +44,9 @@ pub const Client = struct {
     http: HttpClient,
     rpc_url: []const u8,
     cgit_url: []const u8 = default_cgit_url,
+    bases: std.ArrayList([]u8) = .empty,
+    resolved_bases: std.StringHashMapUnmanaged([]const u8) = .empty,
+    package_origins: std.StringHashMapUnmanaged([]const u8) = .empty,
     operation_context: ?*operation_api.OperationContext = null,
     parent_operation: ?*const operation_api.Operation = null,
     /// Deterministic transport for unit/integration fixtures; absent from release builds.
@@ -70,7 +73,71 @@ pub const Client = struct {
         };
     }
 
+    /// Initialize an ordered set of compatible AUR services. Each RPC request
+    /// is scoped to one endpoint and a failed lookup never triggers fallback.
+    pub fn initBases(allocator: std.mem.Allocator, io: std.Io, urls: []const u8) !Client {
+        var parts = std.mem.splitScalar(u8, urls, '|');
+        const first = try endpoints.normalizeBase(allocator, parts.next().?);
+        defer allocator.free(first);
+        const rpc_url = try endpoints.rpcUrl(allocator, first);
+        defer allocator.free(rpc_url);
+        var client = try init(allocator, io, rpc_url);
+        errdefer client.deinit();
+        parts = std.mem.splitScalar(u8, urls, '|');
+        while (parts.next()) |part| {
+            const base = try endpoints.normalizeBase(allocator, part);
+            errdefer allocator.free(base);
+            for (client.bases.items) |existing| {
+                if (std.mem.eql(u8, existing, base)) {
+                    allocator.free(base);
+                    break;
+                }
+            } else try client.bases.append(allocator, base);
+        }
+        return client;
+    }
+
+    pub fn originForBase(self: *const Client, package_base: []const u8) ?[]const u8 {
+        return self.resolved_bases.get(package_base);
+    }
+
+    fn rememberOrigin(self: *Client, package_base: []const u8, base: []const u8) !void {
+        if (self.resolved_bases.get(package_base)) |existing| {
+            // The checkout cache is keyed by package base. Never mix split
+            // packages from two different repositories in the same build.
+            if (!std.mem.eql(u8, existing, base)) return error.AurPackageBaseOriginConflict;
+            return;
+        }
+        const key = try self.allocator.dupe(u8, package_base);
+        errdefer self.allocator.free(key);
+        try self.resolved_bases.put(self.allocator, key, base);
+    }
+
+    pub fn clearOrigins(self: *Client) void {
+        var keys = self.resolved_bases.keyIterator();
+        while (keys.next()) |key| self.allocator.free(key.*);
+        self.resolved_bases.clearRetainingCapacity();
+        var names = self.package_origins.keyIterator();
+        while (names.next()) |name| self.allocator.free(name.*);
+        self.package_origins.clearRetainingCapacity();
+    }
+
+    fn rememberPackageOrigin(self: *Client, name: []const u8, base: []const u8) !void {
+        if (self.package_origins.get(name)) |previous| {
+            if (!std.mem.eql(u8, previous, base)) return error.AurPackageOriginChanged;
+            return;
+        }
+        const owned = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(owned);
+        try self.package_origins.put(self.allocator, owned, base);
+    }
+
     pub fn deinit(self: *Client) void {
+        self.clearOrigins();
+        self.resolved_bases.deinit(self.allocator);
+        self.package_origins.deinit(self.allocator);
+        for (self.bases.items) |base| self.allocator.free(base);
+        self.bases.deinit(self.allocator);
         self.http.deinit();
         self.allocator.free(self.rpc_url);
         self.* = undefined;
@@ -86,6 +153,37 @@ pub const Client = struct {
     }
 
     pub fn search(self: *Client, query: []const u8) !models.Response {
+        if (self.bases.items.len <= 1) return self.searchSingle(query);
+        var packages: std.ArrayList(models.Package) = .empty;
+        defer packages.deinit(self.allocator);
+        errdefer for (packages.items) |*package| package.deinit(self.allocator);
+        for (self.bases.items) |base| {
+            const url = try endpoints.rpcUrl(self.allocator, base);
+            defer self.allocator.free(url);
+            const previous = self.rpc_url;
+            self.rpc_url = url;
+            defer self.rpc_url = previous;
+            var response = try self.searchSingle(query);
+            defer response.deinit(self.allocator);
+            if (response.version != 5 or !std.mem.eql(u8, response.response_type, "search") or response.error_message != null or response.result_count != response.results.len) return error.AurRpcLookupFailed;
+            for (response.results) |package| {
+                if (containsPackage(packages.items, package.name)) continue;
+                const name = try self.allocator.dupe(u8, package.name);
+                errdefer self.allocator.free(name);
+                const pkgbase = try self.allocator.dupe(u8, package.package_base);
+                errdefer self.allocator.free(pkgbase);
+                const version = try self.allocator.dupe(u8, package.version);
+                errdefer self.allocator.free(version);
+                try packages.append(self.allocator, .{ .name = name, .package_base = pkgbase, .version = version, .popularity = package.popularity });
+            }
+        }
+        const kind = try self.allocator.dupe(u8, "search");
+        errdefer self.allocator.free(kind);
+        const results = try packages.toOwnedSlice(self.allocator);
+        return .{ .version = 5, .response_type = kind, .result_count = results.len, .results = results };
+    }
+
+    fn searchSingle(self: *Client, query: []const u8) !models.Response {
         const url = try buildSearchUrl(self.allocator, self.rpc_url, query, "name-desc");
         defer self.allocator.free(url);
         const payload = try self.get(url);
@@ -112,6 +210,52 @@ pub const Client = struct {
     }
 
     pub fn getInfo(self: *Client, package_names: []const []const u8) !models.Response {
+        if (self.bases.items.len == 0) return self.getInfoSingle(package_names);
+        if (self.bases.items.len == 1) {
+            var response = try self.getInfoSingle(package_names);
+            errdefer response.deinit(self.allocator);
+            for (response.results) |*package| package.aur_base = try self.allocator.dupe(u8, self.bases.items[0]);
+            return response;
+        }
+        var packages: std.ArrayList(models.Package) = .empty;
+        defer packages.deinit(self.allocator);
+        errdefer for (packages.items) |*package| package.deinit(self.allocator);
+        var missing: std.ArrayList([]const u8) = .empty;
+        defer missing.deinit(self.allocator);
+        for (self.bases.items) |base| {
+            missing.clearRetainingCapacity();
+            for (package_names) |name| if (!containsPackage(packages.items, name)) try missing.append(self.allocator, name);
+            if (missing.items.len == 0) break;
+            const url = try endpoints.rpcUrl(self.allocator, base);
+            defer self.allocator.free(url);
+            const previous = self.rpc_url;
+            self.rpc_url = url;
+            defer self.rpc_url = previous;
+            var response = try self.getInfoSingle(missing.items);
+            errdefer response.deinit(self.allocator);
+            try validateInfoResponse(&response);
+            for (response.results, 0..) |*package, i| {
+                var requested = false;
+                for (missing.items) |name| if (std.mem.eql(u8, name, package.name)) {
+                    requested = true;
+                    break;
+                };
+                if (!requested or containsPackage(response.results[0..i], package.name)) return error.AurRpcLookupFailed;
+                try self.rememberPackageOrigin(package.name, base);
+                package.aur_base = try self.allocator.dupe(u8, base);
+            }
+            try packages.appendSlice(self.allocator, response.results);
+            self.allocator.free(response.results);
+            self.allocator.free(response.response_type);
+            if (response.error_message) |message| self.allocator.free(message);
+        }
+        const kind = try self.allocator.dupe(u8, "multiinfo");
+        errdefer self.allocator.free(kind);
+        const results = try packages.toOwnedSlice(self.allocator);
+        return .{ .version = 5, .response_type = kind, .result_count = results.len, .results = results };
+    }
+
+    fn getInfoSingle(self: *Client, package_names: []const []const u8) !models.Response {
         if (package_names.len == 0) return emptyResponse(self.allocator, "info");
 
         var all_packages: std.ArrayList(models.Package) = .empty;
@@ -190,15 +334,36 @@ pub const Client = struct {
         if (response.results.len == 0) return error.AurPackageNotFound;
         if (response.results.len != 1 or !std.mem.eql(u8, response.results[0].name, package_name) or
             !endpoints.isValidPackageBase(response.results[0].package_base)) return error.AurRpcLookupFailed;
+        if (response.results[0].aur_base) |base| {
+            for (self.bases.items) |owned_base| if (std.mem.eql(u8, base, owned_base)) {
+                try self.rememberOrigin(response.results[0].package_base, owned_base);
+                break;
+            };
+        }
         return self.allocator.dupe(u8, response.results[0].package_base);
     }
 
     pub fn findProviders(self: *Client, dependency_name: []const u8) ![][]u8 {
+        if (self.bases.items.len <= 1) return self.findProvidersSingle(dependency_name);
+        for (self.bases.items) |base| {
+            const url = try endpoints.rpcUrl(self.allocator, base);
+            defer self.allocator.free(url);
+            const previous = self.rpc_url;
+            self.rpc_url = url;
+            defer self.rpc_url = previous;
+            const names = try self.findProvidersSingle(dependency_name);
+            if (names.len != 0) return names;
+            self.allocator.free(names);
+        }
+        return self.allocator.alloc([]u8, 0);
+    }
+
+    fn findProvidersSingle(self: *Client, dependency_name: []const u8) ![][]u8 {
         if (std.mem.trim(u8, dependency_name, " \t\r\n").len == 0)
             return self.allocator.alloc([]u8, 0);
 
         {
-            var direct = try self.getInfo(&.{dependency_name});
+            var direct = try self.getInfoSingle(&.{dependency_name});
             defer direct.deinit(self.allocator);
             try validateInfoResponse(&direct);
             if (direct.results.len > 0) {
@@ -401,6 +566,11 @@ const HttpOperationScope = struct {
         if (self.operation) |*operation| operation.finish(status);
     }
 };
+
+fn containsPackage(packages: []const models.Package, name: []const u8) bool {
+    for (packages) |package| if (std.mem.eql(u8, package.name, name)) return true;
+    return false;
+}
 
 pub fn buildSearchUrl(allocator: std.mem.Allocator, base_url: []const u8, query: []const u8, by: []const u8) ![]u8 {
     const encoded = try percentEncode(allocator, query);
@@ -630,4 +800,39 @@ test "partial info failures preserve packages returned by earlier chunks" {
     try std.testing.expect(std.mem.indexOf(u8, partial.error_message.?, "aur.archlinux.org") != null);
     try std.testing.expectEqual(@as(usize, 1), partial.results.len);
     try std.testing.expectEqualStrings("first", partial.results[0].name);
+}
+
+test "ordered AUR lookup queries remaining names only and preserves origin" {
+    const Fixture = struct {
+        first: TestService = .{ .packages = &.{.{ .Name = "one", .PackageBase = "one", .Version = "1" }} },
+        second: TestService = .{ .packages = &.{ .{ .Name = "one", .PackageBase = "one", .Version = "99" }, .{ .Name = "two", .PackageBase = "two" }, .{ .Name = "split", .PackageBase = "one" } } },
+        fn request(raw: ?*anyopaque, a: std.mem.Allocator, url: []const u8, body: ?[]const u8) ![]u8 {
+            const fixture: *@This() = @ptrCast(@alignCast(raw.?));
+            const service = if (std.mem.startsWith(u8, url, "https://first.example/")) &fixture.first else &fixture.second;
+            return TestService.request(service, a, url, body);
+        }
+    };
+    const a = std.testing.allocator;
+    var client = try Client.initBases(a, std.testing.io, "https://first.example|https://second.example|https://first.example/");
+    defer client.deinit();
+    var fixture: Fixture = .{};
+    client.test_transport = .{ .context = &fixture, .request = Fixture.request };
+    var info = try client.getInfo(&.{ "one", "two" });
+    defer info.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), info.results.len);
+    try std.testing.expectEqualStrings("1", info.results[0].version);
+    try std.testing.expectEqualStrings("https://first.example", info.results[0].aur_base.?);
+    try std.testing.expectEqualStrings("https://second.example", info.results[1].aur_base.?);
+    const one = try client.getPackageBase("one");
+    defer a.free(one);
+    const two = try client.getPackageBase("two");
+    defer a.free(two);
+    try std.testing.expectEqualStrings("https://first.example", client.originForBase(one).?);
+    try std.testing.expectEqualStrings("https://second.example", client.originForBase(two).?);
+    try std.testing.expectError(error.AurPackageBaseOriginConflict, client.getPackageBase("split"));
+    try std.testing.expectError(error.AurPackageNotFound, client.getPackageBase("missing"));
+    const calls = fixture.second.calls;
+    fixture.first.failure = error.Timeout;
+    try std.testing.expectError(error.AurRpcLookupFailed, client.getPackageBase("two"));
+    try std.testing.expectEqual(calls, fixture.second.calls);
 }
