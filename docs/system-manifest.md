@@ -2,8 +2,9 @@
 
 The default manifest is `/etc/shelly/manifest.toml`. A manifest may instead live in
 a dotfiles checkout; select it with `--manifest /path/to/manifest.toml`.
-Run rebuild as the regular login user. Native package transactions elevate when
-needed; Flatpak and AppImage commands must never accidentally use root's home.
+Run as root or authenticate once with the configured privilege elevator.
+The root coordinator builds AUR and collection PKGBUILDs as nobody. Named
+application targets run with the specified NSS account credentials.
 
 ```toml
 [alpm]
@@ -30,10 +31,10 @@ repo = ["base", "core/linux", "linux-firmware", "git"]
 aur = ["example-git"]
 # pkgbuild = ["umbriel-custom"]
 flatpak = [
-    { id = "org.mozilla.firefox", remote = "flathub", scope = "user" }
+    { id = "org.mozilla.firefox", remote = "flathub", users = ["system", "bluewy", "jason"] }
 ]
 appimage = [
-    { name = "example", url = "https://example.org/example.AppImage" },
+    { name = "example", url = "https://example.org/example.AppImage", users = ["system", "bluewy"] },
     { name = "another", github = "owner/repository", asset = "*x86_64.AppImage" }
 ]
 ```
@@ -42,6 +43,33 @@ These example AUR/AppImage names and URLs are placeholders. Replace them with re
 packages before rebuilding. AppImages can also specify `source = "/absolute/file.AppImage"`
 and any AppImage can specify a hexadecimal SHA-256 digest. Github asset selection
 uses Shelly's existing release resolver.
+
+Both Flatpak and AppImage entries use `users = ["system", "bluewy", "jason"]`.
+`system` denotes a system-wide installation, and `root` is an alias for
+`system`, not an installation under /root. Omitted users defaults to
+`["system"]`. Empty or duplicate lists are invalid; named accounts must
+exist and must not resolve to UID 0. Flatpak remotes must exist for that
+installation. AppImages use `/opt/shelly/appimages` system-wide, or
+`$HOME/.local/share/shelly/appimages` for the named NSS account. Desktop launchers
+go to `/usr/share/applications` or `$HOME/.local/share/applications`.
+Shelly does not execute AppImages to extract metadata as root; declarative
+launchers are generated from the declared name. Receipts under
+`/var/lib/shelly/appimages` track actual target UID, file and checksum.
+This declarative store is separate from the legacy standalone AppImage
+metadata database, which remains a user-scoped workflow.
+
+Cross-user status and update previews also request authorization so they can
+inspect each named installation. Flatpak and AppImage pruning is limited
+to declared targets, not all accounts found on the system. To explicitly
+prune an AppImage target after its last package declaration is removed:
+
+```toml
+[appimage.prune]
+enabled = true
+users = ["system", "bluewy"]
+```
+
+See [system package state](system-package-state.md) for shared paths and migration.
 
 ```sh
 shelly dec config path
@@ -66,8 +94,9 @@ To use the system default, inspect the export and copy it to
 `/etc/shelly/manifest.toml` with administrator rights. Initialization refuses to
 overwrite an existing file. Export uses recognizable explicitly installed ALPM
 packages, foreign explicit packages that cannot be identified as AUR become
-ignored, Flatpak application IDs are grouped by their installed origin and scope,
-and registered AppImages in the default bin directory are exported as local paths.
+ignored. A non-root export groups visible Flatpak applications by installed origin
+and target. Legacy AppImages are not exported automatically because an installed
+binary is not a reproducible release source.
 
 ## Semantics
 
@@ -90,13 +119,13 @@ and registered AppImages in the default bin directory are exported as local path
   Removals use the native transaction with dependency cascading disabled.
   Repository installations synchronize and perform a full upgrade rather than
   a partial upgrade.
-- Each Flatpak source is unique by scope and remote. Pruning touches only
+- Each Flatpak source is unique by user target and remote. Pruning touches only
   application IDs from that source (not runtimes). Explicitly empty lists may
-  remove the source's managed applications. Ambiguous branch removal is refused.
-- AppImage pruning requires a marker created by a successful manifest
-  installation and an exact registry path match. Unregistered and manually
+  remove the source's managed applications. Removal uses an exact application ref and rechecks its origin.
+- AppImage pruning requires a receipt created by a successful manifest
+  installation and an exact target, path and checksum match. Unregistered and manually
   installed files are not adopted or pruned automatically. An existing image
-  with the same name at another path is a conflict.
+  at the managed path without a receipt is a conflict.
 - Rebuild confirms installation, refreshes the installed state, and confirms
   removals against the refreshed plan. If installations have not converged,
   removals are refused. Native backends still enforce their transaction checks.
@@ -124,7 +153,7 @@ only after independently reviewing the local recipes.
 `--no-confirm` is forwarded to the underlying ALPM, AUR and local build
 operations. The shared renderer still requests a review when a PKGBUILD review
 has security findings; missing signing-key imports are declined automatically.
-Authentication from the privilege escalation tool can also require user input.
+Authentication is requested once by the coordinator. Starting with run0 avoids further escalation prompts.
 The separate `--auto-confirm-cache-clean` option applies to aggregate updates,
 not declarative updates.
 
@@ -135,9 +164,8 @@ not declarative updates.
   collections come only from the manifest, not the CLI registry. Use
   `--rebuild-untracked` once if an existing installation has no trustworthy
   local build receipt.
-- Flatpak updates match declared application IDs, scope and origin.
-  Ambiguous branches are refused; end-of-life rebases that change the
-  declared ID require a manifest change.
+- Flatpak updates match declared application IDs, target user, origin, architecture
+  and branch, and pin the selected commit. Ambiguous branches are refused.
 - AppImage updates follow the declared release source and asset selection.
   Local-file sources and SHA-256-pinned images are not automatically advanced.
 - Updating does not prune or install missing declarations. Use `dec rebuild`
