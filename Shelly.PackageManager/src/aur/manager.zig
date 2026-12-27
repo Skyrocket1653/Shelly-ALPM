@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const managed = @import("user_account").managed_build;
 const caller_io = @import("user_account").caller_io;
 const trackReturnError = @import("diagnostics").captureError;
 const diagnostics = @import("diagnostics");
@@ -259,6 +260,8 @@ pub const Manager = struct {
     config_path: ?[:0]u8 = null,
     shellybuild_config: *ShellyBuildConfiguration,
     vcs_store_path: []u8,
+    managed_environment: ?managed.Environment = null,
+    system_state: bool = false,
     chroot_path: []u8,
     use_chroot: bool,
     use_isolated: bool = false,
@@ -301,12 +304,23 @@ pub const Manager = struct {
         errdefer shellybuild_config.deinit();
         if (options.use_isolated and (options.sign orelse shellybuild_config.package.sign))
             return error.IsolatedSigningUnsupported;
+        // Explicit embedding/test cache paths remain isolated. Native CLI
+        // operations otherwise share one cache and one root-owned receipt store.
+        const system_state = !@import("builtin").is_test and options.cache_root == null;
+        var managed_environment: ?managed.Environment = if (system_state and std.c.geteuid() == 0)
+            try managed.Environment.init(allocator, alpm.io(), environ)
+        else
+            null;
+        errdefer if (managed_environment) |*env| env.deinit(allocator);
+        const build_environ = if (managed_environment) |env| env.environ else environ;
         const cache_home = try resolveXdgHome(allocator, alpm.io(), environ, "XDG_CACHE_HOME", ".cache");
         defer allocator.free(cache_home);
         const data_home = try resolveXdgHome(allocator, alpm.io(), environ, "XDG_DATA_HOME", ".local/share");
         defer allocator.free(data_home);
         const cache_root = if (options.cache_root) |path|
             try allocator.dupe(u8, path)
+        else if (system_state)
+            try allocator.dupe(u8, managed.aur_cache)
         else
             try std.fs.path.join(allocator, &.{ cache_home, "Shelly" });
         errdefer allocator.free(cache_root);
@@ -328,19 +342,21 @@ pub const Manager = struct {
         else
             null;
         errdefer if (config_path) |path| allocator.free(path);
-        const vcs_store_path = try std.fs.path.join(allocator, &.{ data_home, "Shelly", "vcs.json" });
+        const vcs_store_path = if (system_state) try allocator.dupe(u8, managed.vcs_store) else try std.fs.path.join(allocator, &.{ data_home, "Shelly", "vcs.json" });
         errdefer allocator.free(vcs_store_path);
         const chroot_path = try allocator.dupe(u8, options.chroot_path);
         errdefer allocator.free(chroot_path);
 
-        try caller_io.makePath(allocator, alpm.io(), environ, cache_root);
+        if (!system_state or managed_environment != null) try caller_io.makePath(allocator, alpm.io(), build_environ, cache_root);
         if (options.show_hidden_packages and !alpm.show_hidden_packages) _ = alpm.toggle_hidden_packages();
 
         const self = try allocator.create(Self);
         errdefer allocator.destroy(self);
         self.* = .{
             .allocator = allocator,
-            .environ = environ,
+            .environ = build_environ,
+            .managed_environment = managed_environment,
+            .system_state = system_state,
             .alpm = alpm,
             .aur_client = try rpc.Client.initBases(allocator, alpm.io(), options.aur_git_base_url),
             .dispatcher = events.Dispatcher.init(allocator),
@@ -373,7 +389,7 @@ pub const Manager = struct {
             .operation_context = options.operation_context,
         };
         self.vcs_store.loadFile(self.io(), self.vcs_store_path) catch {};
-        self.importOtherAurHelperCaches() catch {};
+        if (!system_state) self.importOtherAurHelperCaches() catch {};
         return self;
     }
 
@@ -416,6 +432,7 @@ pub const Manager = struct {
         if (self.config_path) |path| allocator.free(path);
         allocator.free(self.vcs_store_path);
         allocator.free(self.chroot_path);
+        if (self.managed_environment) |*env| env.deinit(allocator);
         allocator.destroy(self);
     }
 
@@ -3378,8 +3395,10 @@ pub const Manager = struct {
     /// sidecar is never replaced. Read-only access is enough for `LOCK_EX` and
     /// lets root and the invoking user share the same lock file.
     fn acquireVcsLock(self: *Self) !VcsLock {
-        if (std.fs.path.dirname(self.vcs_store_path)) |parent|
-            try caller_io.makePath(self.allocator, self.io(), self.environ, parent);
+        if (!self.system_state) {
+            if (std.fs.path.dirname(self.vcs_store_path)) |parent|
+                try caller_io.makePath(self.allocator, self.io(), self.environ, parent);
+        } else if (std.c.geteuid() != 0) return error.ElevationRequired;
         const lock_path = try std.fmt.allocPrint(self.allocator, "{s}.lock", .{self.vcs_store_path});
         defer self.allocator.free(lock_path);
         const file = try std.Io.Dir.cwd().createFile(self.io(), lock_path, .{ .read = true, .truncate = false });
@@ -3410,7 +3429,14 @@ pub const Manager = struct {
         }
         const payload = try merged.serialize();
         defer self.allocator.free(payload);
-        try caller_io.writeFile(self.allocator, self.io(), self.environ, self.vcs_store_path, payload);
+        if (self.system_state) {
+            var staged = try std.Io.Dir.cwd().createFileAtomic(self.io(), self.vcs_store_path, .{ .replace = true });
+            defer staged.deinit(self.io());
+            try staged.file.setPermissions(self.io(), .fromMode(0o644));
+            try staged.file.writeStreamingAll(self.io(), payload);
+            try staged.file.sync(self.io());
+            try staged.replace(self.io());
+        } else try caller_io.writeFile(self.allocator, self.io(), self.environ, self.vcs_store_path, payload);
         self.clearVcsChanges();
     }
 
@@ -3699,9 +3725,11 @@ fn fetchRemoteSha(
     defer arena.deinit();
     const allocator = arena.allocator();
     var args: std.ArrayList([]const u8) = .empty;
-    try args.appendSlice(allocator, &.{ "git", "ls-remote", url });
+    try args.appendSlice(allocator, &.{ "/usr/bin/git", "ls-remote", "--", url });
     if (branch.len != 0) try args.append(allocator, branch);
-    const result = try builder.runWithEnvironment(allocator, io, environ, args.items, null, 15);
+    var command = try caller_io.command(allocator, environ, args.items);
+    defer command.deinit(allocator);
+    const result = try builder.runWithEnvironment(allocator, io, environ, command.asConst(), null, 15);
     if (result.exit_code != 0) return null;
     const line_end = std.mem.indexOfScalar(u8, result.stdout, '\n') orelse result.stdout.len;
     const line = result.stdout[0..line_end];

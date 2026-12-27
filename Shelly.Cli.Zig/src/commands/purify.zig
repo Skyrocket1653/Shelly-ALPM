@@ -112,7 +112,7 @@ const Real = struct {
                             package_result.cache_plan = cache_plan;
                         }
                         if (options.aur_cache) {
-                            const root = options.aur_cache_root orelse try xdg.shellyCache(context, &.{});
+                            const root = options.aur_cache_root orelse try xdg.aurCache(context);
                             package_result.aur_cache_plans = try aur_cache.plan(context, operation_context, root, options.dry_run);
                             try appendAurCacheTargets(context.allocator, &package_result);
                         }
@@ -183,7 +183,7 @@ fn elevatedPurifyArguments(context: *runtime.RuntimeContext, invocation: *const 
     errdefer context.allocator.free(arguments);
     @memcpy(arguments[0..invocation.arguments.len], invocation.arguments);
     arguments[invocation.arguments.len] = "--aur-cache-root";
-    arguments[invocation.arguments.len + 1] = try xdg.shellyCache(context, &.{});
+    arguments[invocation.arguments.len + 1] = try xdg.aurCache(context);
     return arguments;
 }
 
@@ -798,7 +798,7 @@ test "AUR cache cleanup previews files and deletes only after confirmation" {
                     .owns_targets = true,
                 };
                 errdefer result.deinit(context.allocator);
-                result.aur_cache_plans = try aur_cache.plan(context, operations, try xdg.shellyCache(context, &.{}), options.dry_run);
+                result.aur_cache_plans = try aur_cache.plan(context, operations, try xdg.aurCache(context), options.dry_run);
                 try appendAurCacheTargets(context.allocator, &result);
                 return result;
             }

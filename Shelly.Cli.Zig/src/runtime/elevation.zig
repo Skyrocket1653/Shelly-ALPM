@@ -296,6 +296,7 @@ pub fn runAsInvokingUser(
     // user-owned cache or Flatpak work as root after a failed drop.
     var child = std.process.spawn(context.io, .{
         .argv = child_arguments,
+        .cwd = if (std.mem.eql(u8, home, user_account.managed_build.home)) .{ .path = home } else .inherit,
         .stdin = .inherit,
         .stdout = .inherit,
         .stderr = .inherit,
@@ -431,6 +432,7 @@ pub fn runAsInvokingUserCapture(
     // never degrade into root-owned cache or Flatpak work.
     var child = std.process.spawn(context.io, .{
         .argv = child_arguments,
+        .cwd = if (std.mem.eql(u8, home, user_account.managed_build.home)) .{ .path = home } else .inherit,
         .stdin = .inherit,
         .stdout = .pipe,
         .stderr = .inherit,
@@ -626,7 +628,7 @@ fn invokingUserHome(
     const account = (try user_account.byName(context.allocator, user)) orelse return Error.ElevationFailed;
     defer account.deinit(context.allocator);
     if (account.home.len == 0) return Error.ElevationFailed;
-    return context.allocator.dupe(u8, account.home);
+    return context.allocator.dupe(u8, user_account.managed_build.managedHome(context.environ, account) orelse account.home);
 }
 
 fn exitCode(term: std.process.Child.Term) Error!u8 {

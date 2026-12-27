@@ -40,7 +40,7 @@ pub fn command(allocator: std.mem.Allocator, environ: std.process.Environ, argv:
         try appendOwned(allocator, &args, try allocator.dupe(u8, "--"));
         for ([_][]const u8{ "/usr/bin/env", "-u", "SUDO_USER", "-u", "SUDO_UID", "-u", "SUDO_GID", "-u", "DOAS_USER", "-u", "PKEXEC_UID" }) |arg|
             try appendOwned(allocator, &args, try allocator.dupe(u8, arg));
-        try appendOwned(allocator, &args, try std.fmt.allocPrint(allocator, "HOME={s}", .{account.home}));
+        try appendOwned(allocator, &args, try std.fmt.allocPrint(allocator, "HOME={s}", .{accounts.managed_build.managedHome(environ, account) orelse account.home}));
         for ([_][2][]const u8{
             .{ "XDG_CACHE_HOME", ".cache" },      .{ "XDG_CONFIG_HOME", ".config" },
             .{ "XDG_DATA_HOME", ".local/share" }, .{ "XDG_STATE_HOME", ".local/state" },
