@@ -522,12 +522,46 @@ shelly aur install demo --aur-urls=https://first.example --aur-urls=https://seco
 shelly aur update list --aur-urls='https://first.example|https://second.example'
 ```
 
-The same syntax is accepted by the persistent `AurUrl` configuration setting
-(pipe-separated string). The first service publishing an exact package name
+The same syntax (pipe-separated or JSON array) is accepted by the persistent
+`AurUrls` setting in `/etc/shelly/config.json`. Its default is
+`["https://aur.archlinux.org"]`. Older `AurUrl` strings are migrated on the
+next configuration write; the old CLI setting name remains a compatibility alias.
+
+```sh
+shelly config set AurUrls 'https://first.example|https://aur.archlinux.org'
+shelly config get AurUrls
+``` The first service publishing an exact package name
 wins. Missing packages are looked up on later services; RPC/transport errors
 stop the lookup. Metadata and checkout origins are matched; incompatible split
 package bases from different services are rejected. There is no implicit
 official-AUR fallback when a list is supplied.
+
+Declarative manifests can override the default ordered list and pin an
+individual package to a repository or a single AUR service:
+
+```toml
+[alpm.aur]
+urls = ["https://first.example", "https://aur.archlinux.org"]
+
+[[pkgs.desktop]]
+repo = ["wl-clipboard", { name = "mesa", from = "extra" }]
+aur = ["rewaita", { name = "custom-git", from = "https://other.example" }]
+```
+
+Both string and inline-table entries can appear in the same list. Repository
+`from` is equivalent to the qualified string `"extra/mesa"`. For unpinned
+AUR packages, the precedence is command-line `--aur-urls`, manifest
+`alpm.aur.urls`, system `AurUrls`, then the built-in official default.
+A per-package `from` always wins, and never falls back to another service.
+Pinned AUR operations are grouped by their selected service; dependencies
+must already be installed, be available in repositories, or be resolvable
+by that operation's AUR service list. Existing foreign packages do not
+provide proof of their original AUR service; the pin controls future builds
+and update checks, not automatic same-version replacement of every existing
+foreign package. Repository pins are supplied as explicit native targets in
+the full system-upgrade transaction; this can reinstall a pinned package
+during another native upgrade to prevent priority-based replacement. A pin
+is not a version hold and can select an older version from the chosen repo.
 
 Aggregate and declarative operations accept `--backends` with comma-separated
 values or repeated flags: `repo`, `aur`, `pkgbuild`, `flatpak`, `appimage`; `alpm`

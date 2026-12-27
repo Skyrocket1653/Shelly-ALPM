@@ -2,7 +2,7 @@
 //!
 //! Precedence:
 //!   1. `--aur-urls` command-line option
-//!   2. `AurUrl` from the invoking user's XDG Shelly configuration
+//!   2. `AurUrls` from system Shelly configuration
 //!   3. `https://aur.archlinux.org` (default)
 
 const std = @import("std");
@@ -10,7 +10,7 @@ const config_manager = @import("manager.zig");
 const parser = @import("../cli/parser.zig");
 const runtime = @import("../runtime/context.zig");
 
-pub const config_key = "AurUrl";
+pub const config_key = "AurUrls";
 pub const option_name = "--aur-urls";
 pub const default_base = "https://aur.archlinux.org";
 

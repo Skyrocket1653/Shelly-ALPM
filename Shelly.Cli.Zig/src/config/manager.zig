@@ -220,10 +220,21 @@ test "creates, updates, and reloads the XDG config file" {
         .limited(1024 * 1024),
     );
     defer std.testing.allocator.free(saved);
-    try std.testing.expectEqualStrings(
-        std.mem.trimEnd(u8, native_defaults.json, "\n"),
-        saved,
-    );
+    // Compare the JSON data, not the indentation or object field order.
+    // Arrays must retain their element order because AUR URLs are prioritized.
+    const expected = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), native_defaults.json, .{});
+    const actual = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), saved, .{});
+    try std.testing.expect(expected == .object);
+    try std.testing.expect(actual == .object);
+    try std.testing.expectEqual(expected.object.count(), actual.object.count());
+    var defaults = expected.object.iterator();
+    while (defaults.next()) |entry| {
+        const value = actual.object.get(entry.key_ptr.*) orelse return error.TestExpectedEqual;
+        try std.testing.expectEqualStrings(
+            try std.json.Stringify.valueAlloc(arena.allocator(), entry.value_ptr.*, .{}),
+            try std.json.Stringify.valueAlloc(arena.allocator(), value, .{}),
+        );
+    }
 
     try std.testing.expect(try manager.update("ParallelDownloadCount", "22"));
     try std.testing.expectEqualStrings("22", (try manager.get("parallelDownloadCount")).?);
@@ -334,6 +345,38 @@ fn readShellyFile(temporary: *std.testing.TmpDir, name: []const u8) ![]u8 {
     var path_buffer: [128]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, "shelly/{s}", .{name});
     return temporary.dir.readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(4 * 1024 * 1024));
+}
+
+test "legacy AUR URL settings migrate to an ordered array on write and reload" {
+    var temporary = std.testing.tmpDir(.{});
+    defer temporary.cleanup();
+    try seedConfig(&temporary, "{\"AurUrl\":\"https://first.example|https://aur.archlinux.org\"}");
+
+    var fixture: ConfigFixture = undefined;
+    try setUpConfigFixture(&fixture, &temporary);
+    defer tearDownConfigFixture(&fixture);
+    const manager = Manager.init(&fixture.context);
+    const a = fixture.allocator();
+
+    try std.testing.expectEqualStrings("https://first.example|https://aur.archlinux.org", (try manager.get("AurUrls")).?);
+    try std.testing.expect(try manager.update("ParallelDownloadCount", "22"));
+    const saved = try readShellyFile(&temporary, "config.json");
+    defer std.testing.allocator.free(saved);
+    const migrated = try std.json.parseFromSliceLeaky(std.json.Value, a, saved, .{});
+    try std.testing.expect(migrated == .object);
+    try std.testing.expect(migrated.object.get("AurUrl") == null);
+    const urls = migrated.object.get("AurUrls") orelse return error.TestExpectedEqual;
+    try std.testing.expect(urls == .array);
+    try std.testing.expectEqual(@as(usize, 2), urls.array.items.len);
+    for (urls.array.items) |url| try std.testing.expect(url == .string);
+    try std.testing.expectEqualStrings("https://first.example", urls.array.items[0].string);
+    try std.testing.expectEqualStrings("https://aur.archlinux.org", urls.array.items[1].string);
+
+    try std.testing.expect(try manager.update("AurUrls", "https://aur.archlinux.org|https://first.example"));
+    try std.testing.expectEqualStrings("https://aur.archlinux.org|https://first.example", (try manager.get("AurUrls")).?);
+    try std.testing.expectEqualStrings("22", (try manager.get("ParallelDownloadCount")).?);
+    try manager.reset();
+    try std.testing.expectEqualStrings("https://aur.archlinux.org", (try manager.get("AurUrls")).?);
 }
 
 test "read falls back to the defaults for an empty configuration file" {

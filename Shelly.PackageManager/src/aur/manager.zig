@@ -628,6 +628,12 @@ pub const Manager = struct {
     }
 
     pub fn getPackagesNeedingUpdate(self: *Self, check_devel: bool) ![]models.Update {
+        return self.getPackagesNeedingUpdateFor(check_devel, null, false);
+    }
+
+    /// Check only the selected installed packages, without updating VCS
+    /// metadata for unrelated packages queried against a different origin.
+    pub fn getPackagesNeedingUpdateFor(self: *Self, check_devel: bool, targets: ?[]const []const u8, require_publication: bool) ![]models.Update {
         var operation_scope = OperationScope.init(self, .search, null);
         operation_scope.attach();
         defer operation_scope.finish(.success);
@@ -641,6 +647,14 @@ pub const Manager = struct {
         defer installed.deinit(self.allocator);
         for (foreign) |package| {
             const name = package.name() orelse continue;
+            if (targets) |selected| {
+                var wanted = false;
+                for (selected) |target| if (std.mem.eql(u8, target, name)) {
+                    wanted = true;
+                    break;
+                };
+                if (!wanted) continue;
+            }
             try names.append(self.allocator, name);
             try installed.append(self.allocator, .{
                 .name = name,
@@ -651,6 +665,9 @@ pub const Manager = struct {
         var response = try self.aur_client.getInfo(names.items);
         defer response.deinit(self.allocator);
         try rpc.validateInfoResponse(&response);
+        if (require_publication) for (names.items) |name| {
+            if (findPackage(response.results, name) == null) return error.AurPackageNotFound;
+        };
         const base_updates = try collectVersionUpdates(self.allocator, installed.items, response.results);
         if (!check_devel) return base_updates;
 
@@ -669,7 +686,7 @@ pub const Manager = struct {
             // Stored VCS revisions do not establish continued publication.
             if (findPackage(response.results, local.name) == null) continue;
             const stored = self.vcs_store.get(local.name);
-            const trusted_checkout = if (self.aur_client.bases.items.len > 1) blk: {
+            const trusted_checkout = if (targets != null or self.aur_client.bases.items.len > 1) blk: {
                 const base = try self.resolvePkgbase(local.name);
                 const path = try self.cachePath(base);
                 defer self.allocator.free(path);
@@ -690,7 +707,7 @@ pub const Manager = struct {
                 continue;
             }
 
-            const entries = self.getVcsSourceEntries(local.name) catch continue;
+            const entries = self.getVcsSourceEntriesForOrigin(local.name, targets != null) catch continue;
             const owned_entries = entries orelse continue;
             var candidate = VcsCheckCandidate.init(
                 self.allocator,
@@ -3207,12 +3224,16 @@ pub const Manager = struct {
     }
 
     fn getVcsSourceEntries(self: *Self, package_name: []const u8) !?[]vcs.SourceEntry {
+        return self.getVcsSourceEntriesForOrigin(package_name, false);
+    }
+
+    fn getVcsSourceEntriesForOrigin(self: *Self, package_name: []const u8, force_origin: bool) !?[]vcs.SourceEntry {
         const package_base = try self.resolvePkgbase(package_name);
         const cache_path = try self.cachePath(package_base);
         defer self.allocator.free(cache_path);
         const path = try std.fs.path.join(self.allocator, &.{ cache_path, "PKGBUILD" });
         defer self.allocator.free(path);
-        if (self.aur_client.bases.items.len > 1 and !try self.checkoutOriginMatchesBase(cache_path, package_base)) {
+        if ((force_origin or self.aur_client.bases.items.len > 1) and !try self.checkoutOriginMatchesBase(cache_path, package_base)) {
             if (!(try self.downloadPackage(package_name))) return null;
         } else {
             _ = std.Io.Dir.cwd().statFile(self.io(), path, .{}) catch {

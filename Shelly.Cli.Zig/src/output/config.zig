@@ -29,9 +29,22 @@ pub fn writeDictionaryJson(
     config: *const model.Config,
     writer: *std.Io.Writer,
 ) !void {
+    return writeDictionary(allocator, config, writer, false);
+}
+
+fn writeDictionary(allocator: std.mem.Allocator, config: *const model.Config, writer: *std.Io.Writer, legacy_ui: bool) !void {
     var json: std.json.Stringify = .{ .writer = writer };
     try json.beginObject();
     for (config.values.keys()) |key| {
+        if (std.mem.eql(u8, key, "AurUrls")) {
+            try json.objectField(if (legacy_ui) "AurUrl" else key);
+            if (legacy_ui) {
+                try json.write(try config.getDisplay(allocator, key));
+            } else {
+                try json.write(config.values.get(key).?);
+            }
+            continue;
+        }
         try json.objectField(key);
         const value = try config.getDisplay(allocator, key);
         try json.write(value);
@@ -57,7 +70,7 @@ pub fn writeSingleValueFrame(
 pub fn writeConfigFrame(context: *runtime.RuntimeContext, config: *const model.Config) !void {
     var payload = std.Io.Writer.Allocating.init(context.allocator);
     defer payload.deinit();
-    try writeDictionaryJson(context.allocator, config, &payload.writer);
+    try writeDictionary(context.allocator, config, &payload.writer, true);
     try writeFrame(context, payload.writer.buffered());
 }
 

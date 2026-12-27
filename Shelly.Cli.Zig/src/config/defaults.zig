@@ -15,7 +15,7 @@ pub const json =
     \\  "AutoConfirmCacheClean": false,
     \\  "DisableCacheClean": false,
     \\  "CollapsePkgbuildDiff": true,
-    \\  "AurUrl": "https://aur.archlinux.org"
+    \\  "AurUrls": ["https://aur.archlinux.org"]
     \\}
     ;
 
@@ -34,4 +34,10 @@ test "native defaults remain valid JSON" {
     try std.testing.expect(!parsed.value.object.get("DisableAppImageUpdateCheck").?.bool);
     try std.testing.expect(!parsed.value.object.get("DisableFlatpakUpdateCheck").?.bool);
     try std.testing.expect(parsed.value.object.get("CollapsePkgbuildDiff").?.bool);
+    try std.testing.expect(parsed.value.object.get("AurUrl") == null);
+    const urls = parsed.value.object.get("AurUrls") orelse return error.TestExpectedEqual;
+    try std.testing.expect(urls == .array);
+    try std.testing.expectEqual(@as(usize, 1), urls.array.items.len);
+    try std.testing.expect(urls.array.items[0] == .string);
+    try std.testing.expectEqualStrings("https://aur.archlinux.org", urls.array.items[0].string);
 }

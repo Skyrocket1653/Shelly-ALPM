@@ -3,6 +3,15 @@ const toml = @import("toml");
 
 pub const default_path = "/etc/shelly/manifest.toml";
 pub const Source = struct { packages: []const []const u8 };
+pub const Package = struct {
+    name: []const u8,
+    from: ?[]const u8 = null,
+};
+pub const RepoSource = struct { packages: []const Package = &.{} };
+pub const AurSource = struct {
+    packages: []const Package = &.{},
+    urls: ?[]const []const u8 = null,
+};
 pub const AlpmPrune = struct {
     enabled: bool = true,
     keep_optional_dependencies: bool = false,
@@ -14,8 +23,8 @@ pub const Pkgbuild = struct { paths: []const []const u8 = &.{} };
 pub const Alpm = struct {
     prune: AlpmPrune = .{},
     ignore: []const []const u8 = &.{},
-    repo: ?Source = null,
-    aur: ?Source = null,
+    repo: ?RepoSource = null,
+    aur: ?AurSource = null,
     pkgbuild: ?Source = null,
 };
 pub const FlatpakSource = struct {
@@ -47,8 +56,8 @@ pub const FlatpakPackage = struct {
     users: []const []const u8 = &.{"system"},
 };
 pub const Group = struct {
-    repo: []const []const u8 = &.{},
-    aur: []const []const u8 = &.{},
+    repo: []const Package = &.{},
+    aur: []const Package = &.{},
     pkgbuild: []const []const u8 = &.{},
     flatpak: []const FlatpakPackage = &.{},
     appimage: []const AppImagePackage = &.{},
@@ -74,17 +83,23 @@ pub const Parsed = struct {
 
 // The upstream typed TOML parser only accepts known field names. Rewrite
 // array-table category headers to a single typed array before parsing, while
-// leaving quoted strings, comments and multiline values alone. Categories
-// carry no semantics; their names never determine a backend.
+// respecting quoted strings, comments and multiline values. Categories
+// carry no semantics; their names never determine a backend. As the typed
+// parser expects a homogeneous array, normalize bare package-name strings
+// into the same inline table representation as pinned package entries.
 fn normalizeGroups(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
     var output: std.ArrayList(u8) = .empty;
     var lines = std.mem.splitScalar(u8, content, '\n');
     var multiline: ?u8 = null;
     var array_depth: usize = 0;
+    var brace_depth: usize = 0;
+    var table: enum { other, group, alpm_source } = .other;
+    var package_array = false;
+    var wrap_string = false;
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \t\r");
         const prefix: ?[]const u8 = if (std.mem.startsWith(u8, trimmed, "[[pkgs.")) "[[pkgs." else if (std.mem.startsWith(u8, trimmed, "[[packages.")) "[[packages." else null;
-        if (multiline == null and array_depth == 0 and prefix != null) {
+        if (multiline == null and array_depth == 0 and brace_depth == 0 and prefix != null) {
             const end = std.mem.indexOf(u8, trimmed, "]]") orelse return error.InvalidPackageCategory;
             const key = std.mem.trim(u8, trimmed[prefix.?.len..end], " \t");
             if (key.len == 0) return error.InvalidPackageCategory;
@@ -95,11 +110,21 @@ fn normalizeGroups(allocator: std.mem.Allocator, content: []const u8) ![]const u
             }
             const tail = std.mem.trim(u8, trimmed[end + 2 ..], " \t");
             if (tail.len != 0 and tail[0] != '#') return error.InvalidPackageCategory;
+            table = .group;
             try output.appendSlice(allocator, "[[groups]]\n");
             continue;
         }
-        try output.appendSlice(allocator, line);
-        try output.append(allocator, '\n');
+        if (multiline == null and array_depth == 0 and brace_depth == 0) {
+            package_array = false;
+            const uncommented = std.mem.trim(u8, if (std.mem.indexOfScalar(u8, trimmed, '#')) |i| trimmed[0..i] else trimmed, " \t");
+            if (uncommented.len != 0 and uncommented[0] == '[') {
+                table = if (eql(uncommented, "[[groups]]")) .group else if (eql(uncommented, "[alpm.repo]") or eql(uncommented, "[alpm.aur]")) .alpm_source else .other;
+            } else if (std.mem.indexOfScalar(u8, trimmed, '=')) |eq| {
+                const key = std.mem.trim(u8, trimmed[0..eq], " \t");
+                package_array = (table == .group and (eql(key, "repo") or eql(key, "aur"))) or
+                    (table == .alpm_source and eql(key, "packages"));
+            }
+        }
         // Track value strings/arrays so a table-looking line inside a
         // multiline value is never interpreted as an actual table header.
         var quote: ?u8 = null;
@@ -107,44 +132,73 @@ fn normalizeGroups(allocator: std.mem.Allocator, content: []const u8) ![]const u
         while (i < line.len) : (i += 1) {
             const c = line[i];
             if (multiline) |q| {
-                if (q == '"' and c == '\\') {
+                try output.append(allocator, c);
+                if (q == '"' and c == '\\' and i + 1 < line.len) {
                     i += 1;
+                    try output.append(allocator, line[i]);
                     continue;
                 }
                 if (c == q and i + 2 < line.len and line[i + 1] == q and line[i + 2] == q) {
                     multiline = null;
+                    try output.appendSlice(allocator, line[i + 1 .. i + 3]);
                     i += 2;
+                    if (wrap_string) try output.appendSlice(allocator, " }");
+                    wrap_string = false;
                 }
                 continue;
             }
             if (quote) |q| {
-                if (q == '"' and c == '\\') {
+                try output.append(allocator, c);
+                if (q == '"' and c == '\\' and i + 1 < line.len) {
                     i += 1;
+                    try output.append(allocator, line[i]);
                     continue;
                 }
-                if (c == q) quote = null;
+                if (c == q) {
+                    quote = null;
+                    if (wrap_string) try output.appendSlice(allocator, " }");
+                    wrap_string = false;
+                }
                 continue;
             }
-            if (c == '#') break;
+            if (c == '#') {
+                try output.appendSlice(allocator, line[i..]);
+                break;
+            }
             if (c == '"' or c == 39) {
+                wrap_string = package_array and array_depth == 1 and brace_depth == 0;
+                if (wrap_string) try output.appendSlice(allocator, "{ name = ");
+                try output.append(allocator, c);
                 if (i + 2 < line.len and line[i + 1] == c and line[i + 2] == c) {
                     multiline = c;
+                    try output.appendSlice(allocator, line[i + 1 .. i + 3]);
                     i += 2;
                 } else quote = c;
-            } else if (c == '[') {
-                array_depth += 1;
-            } else if (c == ']' and array_depth > 0) {
-                array_depth -= 1;
+                continue;
+            }
+            try output.append(allocator, c);
+            switch (c) {
+                '[' => array_depth += 1,
+                ']' => if (array_depth > 0) {
+                    array_depth -= 1;
+                    if (array_depth == 0) package_array = false;
+                },
+                '{' => brace_depth += 1,
+                '}' => if (brace_depth > 0) {
+                    brace_depth -= 1;
+                },
+                else => {},
             }
         }
+        try output.append(allocator, '\n');
     }
     return output.toOwnedSlice(allocator);
 }
 
 fn flatten(a: std.mem.Allocator, raw: Manifest) !Manifest {
     var value = raw;
-    var repo: std.ArrayList([]const u8) = .empty;
-    var aur: std.ArrayList([]const u8) = .empty;
+    var repo: std.ArrayList(Package) = .empty;
+    var aur: std.ArrayList(Package) = .empty;
     var local: std.ArrayList([]const u8) = .empty;
     var flatpak: std.ArrayList(FlatpakSource) = .empty;
     var images: std.ArrayList(AppImagePackage) = .empty;
@@ -184,8 +238,20 @@ fn flatten(a: std.mem.Allocator, raw: Manifest) !Manifest {
     }
     if (raw.alpm != null or repo.items.len + aur.items.len + local.items.len != 0) {
         var alpm = raw.alpm orelse Alpm{};
+        for (repo.items) |*package| {
+            if (std.mem.indexOfScalar(u8, package.name, '/')) |slash| {
+                const source = package.name[0..slash];
+                if (package.from) |origin| if (!eql(origin, source)) return error.ConflictingPackageOrigin;
+                package.from = source;
+                package.name = package.name[slash + 1 ..];
+            }
+        }
         alpm.repo = .{ .packages = repo.items };
-        alpm.aur = .{ .packages = aur.items };
+        const urls = if (alpm.aur) |source| source.urls else null;
+        for (aur.items) |*package| if (package.from) |origin| {
+            package.from = std.mem.trim(u8, origin, " \t\r\n");
+        };
+        alpm.aur = .{ .packages = aur.items, .urls = urls };
         alpm.pkgbuild = .{ .packages = local.items };
         value.alpm = alpm;
     }
@@ -231,6 +297,14 @@ pub fn contains(items: []const []const u8, name: []const u8) bool {
     for (items) |item| if (eql(item, name)) return true;
     return false;
 }
+pub fn containsPackage(items: []const Package, name: []const u8) bool {
+    for (items) |item| if (eql(item.name, name)) return true;
+    return false;
+}
+pub fn repoTarget(a: std.mem.Allocator, package: Package) ![]const u8 {
+    if (package.from) |origin| return std.fmt.allocPrint(a, "{s}/{s}", .{ origin, package.name });
+    return package.name;
+}
 pub fn packageName(value: []const u8) []const u8 {
     return if (std.mem.indexOfScalar(u8, value, '/')) |slash| value[slash + 1 ..] else value;
 }
@@ -264,16 +338,26 @@ pub fn validate(manifest: Manifest) !void {
     if (manifest.alpm == null and manifest.flatpak == null and manifest.appimage == null) return error.EmptyManifest;
     if (manifest.alpm) |alpm| {
         try validateNames(alpm.ignore, false);
-        if (alpm.repo) |repo| try validateNames(repo.packages, true);
-        if (alpm.aur) |aur| try validateNames(aur.packages, false);
-        if (alpm.repo != null and alpm.aur != null) {
-            for (alpm.repo.?.packages) |name| if (contains(alpm.aur.?.packages, packageName(name))) return error.DuplicatePackage;
-        }
+        const repo = if (alpm.repo) |source| source.packages else &.{};
+        const aur = if (alpm.aur) |source| source.packages else &.{};
         const local = if (alpm.pkgbuild) |source| source.packages else &.{};
         try validateNames(local, false);
         if (local.len > 0 and manifest.pkgbuild.paths.len == 0) return error.MissingPkgbuildPaths;
-        if (alpm.repo) |repo| for (repo.packages) |name| if (contains(local, packageName(name))) return error.DuplicatePackage;
-        if (alpm.aur) |aur| for (aur.packages) |name| if (contains(local, name)) return error.DuplicatePackage;
+        for (repo, 0..) |package, i| {
+            if (!token(package.name)) return error.InvalidPackageName;
+            if (package.from) |origin| if (!token(origin)) return error.InvalidRepository;
+            if (containsPackage(repo[0..i], package.name) or containsPackage(aur, package.name) or contains(local, package.name)) return error.DuplicatePackage;
+        }
+        const urls = @import("../config/aur_url.zig");
+        for (aur, 0..) |package, i| {
+            if (!token(package.name)) return error.InvalidPackageName;
+            if (package.from) |origin| if (!urls.isValidBase(origin)) return error.InvalidAurUrl;
+            if (containsPackage(aur[0..i], package.name) or contains(local, package.name)) return error.DuplicatePackage;
+        }
+        if (alpm.aur) |source| if (source.urls) |bases| {
+            if (bases.len == 0) return error.InvalidAurUrl;
+            for (bases) |base| if (!urls.isValidBase(base)) return error.InvalidAurUrl;
+        };
         if (alpm.prune.enabled) {
             const repo_count = if (alpm.repo) |source| source.packages.len else 0;
             const aur_count = if (alpm.aur) |source| source.packages.len else 0;
@@ -325,7 +409,7 @@ test "grouped manifest flattens categories and defaults to strict ALPM pruning" 
     defer parsed.deinit();
     try std.testing.expect(parsed.value.alpm.?.prune.enabled);
     try std.testing.expect(!parsed.value.alpm.?.prune.keep_optional_dependencies);
-    try std.testing.expectEqualStrings("linux", packageName(parsed.value.alpm.?.repo.?.packages[0]));
+    try std.testing.expectEqualStrings("linux", parsed.value.alpm.?.repo.?.packages[0].name);
     try std.testing.expectEqualStrings("custom", parsed.value.alpm.?.pkgbuild.?.packages[0]);
     try std.testing.expect(!parsed.value.flatpak.?.prune.enabled);
     try std.testing.expect(!parsed.value.appimage.?.prune.enabled);
@@ -354,4 +438,20 @@ test "application users expand independently and canonicalize root to system" {
     try std.testing.expectEqual(@as(usize, 2), parsed.value.appimage.?.packages.len);
     try std.testing.expectError(error.DuplicateApplicationUser, parse(a, "[[pkgs.a]]\nflatpak=[{id=\"org.example.App\",users=[\"root\",\"system\"]}]"));
     try std.testing.expectError(error.EmptyApplicationUsers, parse(a, "[[pkgs.a]]\nappimage=[{name=\"demo\",url=\"https://example.org/demo.AppImage\",users=[]}]"));
+}
+
+test "ordered AUR URLs and per-package origins coexist with string declarations" {
+    const a = std.testing.allocator;
+    const parsed = try parse(a, "[alpm.aur]\nurls=['https://first.example','https://aur.archlinux.org']\n" ++
+        "packages=['ordinary',{name='pinned',from='https://other.example'}]\n" ++
+        "[[pkgs.desktop]]\nrepo=['core/linux',{name='mesa',from='extra'}]\n" ++
+        "aur=[{name='custom',from='https://first.example'},'another']\n");
+    defer parsed.deinit();
+    const alpm = parsed.value.alpm.?;
+    try std.testing.expectEqualStrings("https://first.example", alpm.aur.?.urls.?[0]);
+    try std.testing.expectEqualStrings("https://other.example", alpm.aur.?.packages[1].from.?);
+    try std.testing.expectEqualStrings("core", alpm.repo.?.packages[0].from.?);
+    try std.testing.expectEqualStrings("extra", alpm.repo.?.packages[1].from.?);
+    try std.testing.expectError(error.InvalidAurUrl, parse(a, "[[pkgs.a]]\naur=[{name='demo',from='https://a|https://b'}]"));
+    try std.testing.expectError(error.DuplicatePackage, parse(a, "[[pkgs.a]]\nrepo=['extra/demo',{name='demo',from='core'}]"));
 }

@@ -10,6 +10,8 @@ const local_pkgbuild = @import("local_pkgbuild.zig");
 const elevation = @import("../runtime/elevation.zig");
 const Target = @import("application_target.zig").Target;
 const images = @import("scoped_appimage.zig");
+const aur_config = @import("../config/aur_url.zig");
+const xdg = @import("../runtime/xdg.zig");
 
 const eql = schema.eql;
 const contains = schema.contains;
@@ -51,6 +53,31 @@ fn anyAlpm(invocation: *const parser.Invocation) bool {
 }
 fn allAlpm(invocation: *const parser.Invocation) bool {
     return selected(invocation, "repo") and selected(invocation, "aur") and selected(invocation, "pkgbuild");
+}
+
+fn effectiveAurUrls(context: *runtime.RuntimeContext, invocation: *const parser.Invocation, alpm: ?schema.Alpm) ![]const u8 {
+    if (aur_config.overrideValue(invocation)) |value| return aur_config.resolve(context, value);
+    if (alpm) |config| if (config.aur) |source| if (source.urls) |urls|
+        return std.mem.join(context.allocator, "|", urls);
+    return aur_config.resolve(context, null);
+}
+
+const AurGroup = struct {
+    remote: []const u8,
+    pinned: bool,
+    names: std.ArrayList([]const u8) = .empty,
+};
+
+fn addAurGroup(a: std.mem.Allocator, groups: *std.ArrayList(AurGroup), remote: []const u8, pinned: bool, name: []const u8) !void {
+    for (groups.items) |*group| {
+        if (group.pinned == pinned and eql(group.remote, remote)) {
+            try group.names.append(a, name);
+            return;
+        }
+    }
+    var group: AurGroup = .{ .remote = remote, .pinned = pinned };
+    try group.names.append(a, name);
+    try groups.append(a, group);
 }
 
 fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocation) !u8 {
@@ -125,7 +152,7 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
     if (!invocation.globals.no_confirm and !try confirm(context, "Apply installations and recheck pruning?")) return 0;
     // Install repository targets together with a full supported system upgrade,
     // before AUR builds, not a partial upgrade.
-    try installAll(context, parsed.value, plan.install.items, invocation.globals.no_confirm, enabled(invocation, "--no-check"), enabled(invocation, "--reviewed"), @import("../config/aur_url.zig").overrideValue(invocation), try local_pkgbuild.buildOverrides(context, invocation), try local_pkgbuild.localBuildOverrides(context, invocation));
+    try installAll(context, parsed.value, plan.install.items, invocation.globals.no_confirm, enabled(invocation, "--no-check"), enabled(invocation, "--reviewed"), try effectiveAurUrls(context, invocation, parsed.value.alpm), try local_pkgbuild.buildOverrides(context, invocation), try local_pkgbuild.localBuildOverrides(context, invocation));
     const fresh = try makePlan(context, invocation, parsed.value, &local_index);
     if (fresh.install.items.len != 0) return error.InstallationIncomplete;
     if (fresh.remove.items.len == 0) return 0;
@@ -221,20 +248,69 @@ fn flatpakDeclared(config: schema.Flatpak, id: []const u8, target: []const u8, r
 const FlatpakUpdate = struct { target: []const u8, ref: FlatpakRef };
 const ImageUpdate = struct { package: schema.AppImagePackage, update: pm.appimage.AppImageUpdate };
 
+fn repoPin(packages: []const schema.Package, name: []const u8) ?[]const u8 {
+    for (packages) |package| if (eql(package.name, name)) return package.from;
+    return null;
+}
+
+fn collectRepoPins(context: *runtime.RuntimeContext, packages: []const schema.Package, targets: *std.ArrayList([]const u8), rows: *std.ArrayList(UpdateRow)) !usize {
+    var has_pins = false;
+    for (packages) |package| if (package.from != null) {
+        has_pins = true;
+        break;
+    };
+    if (!has_pins) return 0;
+    const a = context.allocator;
+    const database_path = try xdg.previewDatabase(context);
+    defer a.free(database_path);
+    const manager = try pm.Manager.init(a, context.environ, .{
+        .config_path = context.config_path,
+        .use_root = false,
+        .temp_root_path = database_path,
+    });
+    defer manager.deinit();
+    const available = try manager.get_available_packages();
+    defer pm.Manager.OwnedPackage.deinitSlice(a, available);
+    var count: usize = 0;
+    for (packages) |package| {
+        const origin = package.from orelse continue;
+        const name = try a.dupeSentinel(u8, package.name, 0);
+        defer a.free(name);
+        var installed = (try manager.get_single_installed_package(name)) orelse continue;
+        defer installed.deinit(a);
+        const candidate = for (available) |item| {
+            if (eql(item.name_value, package.name) and eql(item.repository_value orelse "", origin)) break item;
+        } else {
+            try context.stderr.print("Declared repository {s} does not provide {s}.\n", .{ origin, package.name });
+            return error.PackageNotFound;
+        };
+        try targets.append(a, try schema.repoTarget(a, package));
+        if (eql(installed.version_value, candidate.version_value) and eql(installed.installed_from_value orelse installed.repository_value orelse "", origin)) continue;
+        count += 1;
+        try rows.append(a, .{
+            .backend = .repo,
+            .name = package.name,
+            .current_version = try a.dupe(u8, installed.version_value),
+            .new_version = try a.dupe(u8, candidate.version_value),
+            .remote = origin,
+        });
+    }
+    return count;
+}
+
 fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.Invocation, manifest: schema.Manifest, local_index: *const local_pkgbuild.Index, run: bool) !u8 {
     const a = context.allocator;
     const check = list_updates.CheckOptions{
         .no_devel = enabled(invocation, "--no-devel"),
-        .aur_url = @import("../config/aur_url.zig").overrideValue(invocation),
+        .aur_url = if (manifest.alpm != null and anyAlpm(invocation)) try effectiveAurUrls(context, invocation, manifest.alpm) else null,
     };
     const rebuild_untracked = enabled(invocation, "--rebuild-untracked");
     var rows: std.ArrayList(UpdateRow) = .empty;
     var native: ?list_updates.Result = null;
     defer if (native) |*result| result.deinit(a);
-    var aur: ?list_updates.Result = null;
-    defer if (aur) |*result| result.deinit(a);
     var local_rows: []const local_pkgbuild.UpdateRow = &.{};
-    var aur_targets: std.ArrayList([]const u8) = .empty;
+    var aur_targets: std.ArrayList(AurGroup) = .empty;
+    var repo_pins: std.ArrayList([]const u8) = .empty;
     var flatpak_targets: std.ArrayList(FlatpakUpdate) = .empty;
     var image_targets: std.ArrayList(ImageUpdate) = .empty;
     defer {
@@ -258,20 +334,39 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
         if (selected(invocation, "repo")) {
             native = try list_updates.collectUpdates(context, .standard, check);
             repo_updates = native.?.standard.items.len;
-            for (native.?.standard.items) |update| try rows.append(a, .{
-                .backend = .repo,
-                .name = update.name,
-                .current_version = update.current_version,
-                .new_version = update.new_version,
-            });
+            const declared_repo = if (alpm.repo) |source| source.packages else &.{};
+            for (native.?.standard.items) |update| {
+                if (repoPin(declared_repo, update.name) != null or repoPin(declared_repo, update.old_name) != null) {
+                    repo_updates -= 1;
+                    continue;
+                }
+                try rows.append(a, .{
+                    .backend = .repo,
+                    .name = update.name,
+                    .current_version = update.current_version,
+                    .new_version = update.new_version,
+                    .remote = update.repository,
+                });
+            }
+            repo_updates += try collectRepoPins(context, declared_repo, &repo_pins, &rows);
         }
         const declared_aur = if (alpm.aur) |source| source.packages else &.{};
         if (selected(invocation, "aur") and declared_aur.len != 0) {
-            aur = try list_updates.collectUpdates(context, .aur, check);
-            for (aur.?.aur.items) |update| {
-                if (!contains(declared_aur, update.name)) continue;
-                try aur_targets.append(a, update.name);
-                try rows.append(a, .{ .backend = .aur, .name = update.name, .current_version = update.version, .new_version = update.new_version, .remote = update.aur_base });
+            var groups: std.ArrayList(AurGroup) = .empty;
+            for (declared_aur) |package|
+                try addAurGroup(a, &groups, package.from orelse check.aur_url.?, package.from != null, package.name);
+            for (groups.items) |group| {
+                var scoped = check;
+                scoped.aur_url = group.remote;
+                scoped.aur_targets = group.names.items;
+                scoped.require_aur_publication = group.pinned;
+                var result = try list_updates.collectUpdates(context, .aur, scoped);
+                defer result.deinit(a);
+                for (result.aur.items) |update| {
+                    const name = try a.dupe(u8, update.name);
+                    try addAurGroup(a, &aur_targets, group.remote, group.pinned, name);
+                    try rows.append(a, .{ .backend = .aur, .name = name, .current_version = try a.dupe(u8, update.version), .new_version = try a.dupe(u8, update.new_version), .remote = try a.dupe(u8, update.aur_base) });
+                }
             }
         }
     };
@@ -354,17 +449,25 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
     if (!invocation.globals.no_confirm and !try confirm(context, "Apply these updates?")) return 0;
 
     // Upgrade the native system before compiling local/AUR packages.
-    if (native != null and (repo_updates != 0 or local_updates or aur_targets.items.len != 0))
-        try invoke(context, &.{ "upgrade", "standard", "--no-confirm" });
+    if (native != null and (repo_updates != 0 or local_updates or aur_targets.items.len != 0)) {
+        if (repo_pins.items.len == 0) {
+            try invoke(context, &.{ "upgrade", "standard", "--no-confirm" });
+        } else {
+            var args: std.ArrayList([]const u8) = .empty;
+            try args.appendSlice(a, &.{ "install", "standard", "--upgrade", "--no-confirm" });
+            try args.appendSlice(a, repo_pins.items);
+            try invoke(context, args.items);
+        }
+    }
     try local_pkgbuild.applyUpdates(context, local_rows, rebuild_untracked, invocation.globals.no_confirm, enabled(invocation, "--no-check"), enabled(invocation, "--reviewed"), check.aur_url, try local_pkgbuild.localBuildOverrides(context, invocation));
-    if (aur_targets.items.len != 0) {
+    for (aur_targets.items) |group| {
         var args: std.ArrayList([]const u8) = .empty;
         try args.appendSlice(a, &.{ "update", "aur" });
         if (invocation.globals.no_confirm) try args.append(a, "--no-confirm");
         if (enabled(invocation, "--no-check")) try args.append(a, "--no-check");
         try args.appendSlice(a, try local_pkgbuild.buildOverrides(context, invocation));
-        if (check.aur_url) |url| try args.appendSlice(a, &.{ "--aur-url", url });
-        try args.appendSlice(a, aur_targets.items);
+        try args.appendSlice(a, &.{ "--aur-url", group.remote });
+        try args.appendSlice(a, group.names.items);
         try invoke(context, args.items);
     }
     for (flatpak_targets.items) |item| {
@@ -414,22 +517,23 @@ fn planAlpm(context: *runtime.RuntimeContext, invocation: *const parser.Invocati
     for (if (selected(invocation, "repo")) repo else &.{}) |target| {
         var found = false;
         for (installed) |item| {
-            if (!eql(item.name, schema.packageName(target)) or isForeign(foreign, item.name)) continue;
-            if (std.mem.indexOfScalar(u8, target, '/')) |slash| {
-                if (!eql(item.installed_from orelse item.repository, target[0..slash])) continue;
+            if (!eql(item.name, target.name) or isForeign(foreign, item.name)) continue;
+            if (target.from) |origin| {
+                if (!eql(item.installed_from orelse item.repository, origin)) continue;
             }
             found = true;
         }
-        if (!found) try plan.install.append(allocator, .{ .backend = .repo, .name = target });
+        if (!found) try plan.install.append(allocator, .{ .backend = .repo, .name = try schema.repoTarget(allocator, target) });
     }
+    const aur_urls = if (selected(invocation, "aur") and aur.len != 0 or alpm.prune.keep_unknown_foreign_packages) try effectiveAurUrls(context, invocation, alpm) else "";
     for (if (selected(invocation, "aur")) aur else &.{}) |target| {
         var found = false;
-        for (installed) |item| if (eql(item.name, target)) {
+        for (installed) |item| if (eql(item.name, target.name)) {
             if (!isForeign(foreign, item.name)) return error.AurSourceConflict;
             found = true;
             break;
         };
-        if (!found) try plan.install.append(allocator, .{ .backend = .aur, .name = target });
+        if (!found) try plan.install.append(allocator, .{ .backend = .aur, .name = target.name, .remote = target.from orelse aur_urls });
     }
     for (if (selected(invocation, "pkgbuild")) local else &.{}) |target| {
         const recipe = local_index.get(target) orelse {
@@ -454,7 +558,7 @@ fn planAlpm(context: *runtime.RuntimeContext, invocation: *const parser.Invocati
     var ignored = try manager.get_ignored_packages();
     defer ignored.deinit(allocator);
     // Unknown foreign packages are only protected when explicitly requested.
-    var aur_state: ?list.Result = if (alpm.prune.keep_unknown_foreign_packages) try list.runReal(context, .aur, .{ .show_hidden = true, .aur_url = @import("../config/aur_url.zig").overrideValue(invocation) }) else null;
+    var aur_state: ?list.Result = if (alpm.prune.keep_unknown_foreign_packages) try list.runReal(context, .aur, .{ .show_hidden = true, .aur_url = aur_urls }) else null;
     defer if (aur_state) |*value| value.deinit(allocator);
     var keep: std.StringHashMap(void) = .init(allocator);
     defer keep.deinit();
@@ -472,8 +576,8 @@ fn planAlpm(context: *runtime.RuntimeContext, invocation: *const parser.Invocati
             }
         };
         var preserve = is_foreign and alpm.prune.keep_unknown_foreign_packages and !known_aur and !local_index.contains(item.name);
-        if (contains(alpm.ignore, item.name) or contains(aur, item.name) or contains(local, item.name)) preserve = true;
-        for (repo) |target| if (eql(schema.packageName(target), item.name)) {
+        if (contains(alpm.ignore, item.name) or schema.containsPackage(aur, item.name) or contains(local, item.name)) preserve = true;
+        for (repo) |target| if (eql(target.name, item.name)) {
             preserve = true;
             break;
         };
@@ -630,27 +734,37 @@ fn invoke(context: *runtime.RuntimeContext, arguments: []const []const u8) !void
 }
 fn installAll(context: *runtime.RuntimeContext, manifest: schema.Manifest, actions: []const Action, no_confirm: bool, no_check: bool, reviewed: bool, aur_url: ?[]const u8, overrides: []const []const u8, local_overrides: []const []const u8) !void {
     var repo: std.ArrayList([]const u8) = .empty;
-    var aur: std.ArrayList([]const u8) = .empty;
-    try repo.appendSlice(context.allocator, &.{ "install", "standard", "--upgrade", "--no-confirm" });
-    try aur.appendSlice(context.allocator, &.{ "install", "aur", "--needed", "--no-confirm" });
-    if (no_check) try aur.append(context.allocator, "--no-check");
-    try aur.appendSlice(context.allocator, overrides);
-    if (aur_url) |url| try aur.appendSlice(context.allocator, &.{ "--aur-url", url });
-    var aur_count: usize = 0;
+    const a = context.allocator;
+    var groups: std.ArrayList(AurGroup) = .empty;
+    try repo.appendSlice(a, &.{ "install", "standard", "--upgrade", "--no-confirm" });
     for (actions) |action| switch (action.backend) {
-        .repo => try repo.append(context.allocator, action.name),
-        .aur => {
-            try aur.append(context.allocator, action.name);
-            aur_count += 1;
-        },
+        .repo => try repo.append(a, action.name),
+        .aur => try addAurGroup(a, &groups, action.remote, false, action.name),
         else => {},
     };
-    if (repo.items.len > 4) try invoke(context, repo.items);
+    if (repo.items.len > 4) {
+        // Preserve other declared pins in this same full native upgrade.
+        if (manifest.alpm) |alpm| if (alpm.repo) |source| {
+            for (source.packages) |package| {
+                if (package.from == null) continue;
+                const target = try schema.repoTarget(a, package);
+                if (!contains(repo.items[4..], target)) try repo.append(a, target);
+            }
+        };
+        try invoke(context, repo.items);
+    }
     var local: std.ArrayList(local_pkgbuild.Recipe) = .empty;
     for (actions) |action| if (action.backend == .pkgbuild)
         try local.append(context.allocator, .{ .name = action.name, .path = action.recipe });
     try local_pkgbuild.installSelected(context, local.items, no_confirm, no_check, reviewed, aur_url, local_overrides);
-    if (aur_count != 0) try invoke(context, aur.items);
+    for (groups.items) |group| {
+        var args: std.ArrayList([]const u8) = .empty;
+        try args.appendSlice(a, &.{ "install", "aur", "--needed", "--no-confirm", "--aur-url", group.remote });
+        if (no_check) try args.append(a, "--no-check");
+        try args.appendSlice(a, overrides);
+        try args.appendSlice(a, group.names.items);
+        try invoke(context, args.items);
+    }
     for (actions) |action| switch (action.backend) {
         .flatpak => {
             const target = try Target.resolve(context, action.scope);
