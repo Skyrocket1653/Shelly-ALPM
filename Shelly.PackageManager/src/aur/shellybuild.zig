@@ -5,8 +5,8 @@ const toml = @import("toml");
 const process_runner = @import("builder.zig");
 const compression = @import("archive").compression_policy;
 
-pub const system_path = "/etc/shellybuild.conf";
-pub const file_name = "shellybuild.conf";
+pub const system_path = "/etc/shelly/build.toml";
+pub const file_name = "build.toml";
 
 pub const EnvironmentAssignment = struct {
     name: []const u8,
@@ -133,7 +133,20 @@ pub const ShellyBuildConfiguration = struct {
         allocator: std.mem.Allocator,
         environ: std.process.Environ,
     ) !*Self {
-        if (!@import("builtin").is_test) return initFromPaths(io, allocator, system_path, "/etc/shelly/shellybuild.conf");
+        if (!@import("builtin").is_test) {
+            const legacy_system = try readOptionalFile(io, allocator, "/etc/shellybuild.conf");
+            defer if (legacy_system) |content| allocator.free(content);
+            const legacy_scoped = try readOptionalFile(io, allocator, "/etc/shelly/shellybuild.conf");
+            defer if (legacy_scoped) |content| allocator.free(content);
+            const current = try readOptionalFile(io, allocator, system_path);
+            defer if (current) |content| allocator.free(content);
+            var diagnostic: std.Io.Writer.Allocating = .init(allocator);
+            defer diagnostic.deinit();
+            return initFromLayers(allocator, &.{ legacy_system, legacy_scoped, current }, &diagnostic.writer) catch |err| {
+                if (diagnostic.written().len != 0) std.log.err("{s}", .{diagnostic.written()});
+                return err;
+            };
+        }
         const user_path = try resolveUserConfigurationPath(allocator, io, environ);
         defer allocator.free(user_path);
         return initFromPaths(io, allocator, system_path, user_path);
@@ -171,6 +184,10 @@ pub const ShellyBuildConfiguration = struct {
         user_content: ?[]const u8,
         diagnostic: ?*std.Io.Writer,
     ) !*Self {
+        return initFromLayers(allocator, &.{ system_content, user_content }, diagnostic);
+    }
+
+    fn initFromLayers(allocator: std.mem.Allocator, layers: []const ?[]const u8, diagnostic: ?*std.Io.Writer) !*Self {
         const self = try allocator.create(Self);
         errdefer allocator.destroy(self);
         self.* = .{
@@ -215,8 +232,7 @@ pub const ShellyBuildConfiguration = struct {
         };
         errdefer self.arena.deinit();
 
-        if (system_content) |content| try self.applyBuffer(content, diagnostic);
-        if (user_content) |content| try self.applyBuffer(content, diagnostic);
+        for (layers) |layer| if (layer) |content| try self.applyBuffer(content, diagnostic);
         try self.validate();
         return self;
     }
@@ -756,7 +772,7 @@ test "shellybuild resolves XDG path with caller home fallback" {
     defer xdg_environ.block.deinit(std.testing.allocator);
     const xdg_path = try resolveUserConfigurationPath(std.testing.allocator, std.testing.io, xdg_environ);
     defer std.testing.allocator.free(xdg_path);
-    try std.testing.expectEqualStrings("/custom/config/shelly/shellybuild.conf", xdg_path);
+    try std.testing.expectEqualStrings("/custom/config/shelly/build.toml", xdg_path);
 
     var fallback_map = std.process.Environ.Map.init(std.testing.allocator);
     defer fallback_map.deinit();
@@ -775,7 +791,7 @@ test "shellybuild resolves XDG path with caller home fallback" {
         defer std.testing.allocator.free(expected);
         try std.testing.expectEqualStrings(expected, fallback_path);
     } else {
-        try std.testing.expectEqualStrings("/home/invoker/.config/shelly/shellybuild.conf", fallback_path);
+        try std.testing.expectEqualStrings("/home/invoker/.config/shelly/build.toml", fallback_path);
     }
 }
 
@@ -814,7 +830,7 @@ test "shellybuild rejects an unknown elevated caller only when running as root" 
     } else {
         const path = try resolveUserConfigurationPath(std.testing.allocator, std.testing.io, environ);
         defer std.testing.allocator.free(path);
-        try std.testing.expectEqualStrings("/home/invoker/.config/shelly/shellybuild.conf", path);
+        try std.testing.expectEqualStrings("/home/invoker/.config/shelly/build.toml", path);
     }
 }
 
@@ -913,4 +929,17 @@ test "shellybuild env rejects invalid tables names values and reserved variables
         try std.testing.expect(std.mem.indexOf(u8, diagnostic.written(), "private-value") == null);
     }
     try std.testing.expectError(error.UnknownConfigurationKey, ShellyBuildConfiguration.initFromBuffers(allocator, "[build.envv]\n", null));
+}
+
+
+test "canonical build policy overrides legacy fields without erasing others" {
+    const config = try ShellyBuildConfiguration.initFromLayers(std.testing.allocator, &.{
+        "[build]\ncheck = false\nmakeflags = ['-j8']\n",
+        "[build]\ncheck = true\n",
+        "[package]\nsign = true\n",
+    }, null);
+    defer config.deinit();
+    try std.testing.expect(config.build.check);
+    try std.testing.expectEqualStrings("-j8", config.build.makeflags[0]);
+    try std.testing.expect(config.package.sign);
 }

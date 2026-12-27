@@ -6226,9 +6226,9 @@ test "AUR optional dependency prompts identify their package" {
     defer allocator.free(db_path);
     const package_cache = try std.fs.path.join(allocator, &.{ root, "packages" });
     defer allocator.free(package_cache);
-    const shellybuild_system_path = try std.fs.path.join(allocator, &.{ root, "missing-system-shellybuild.conf" });
+    const shellybuild_system_path = try std.fs.path.join(allocator, &.{ root, "missing-system-build.toml" });
     defer allocator.free(shellybuild_system_path);
-    const shellybuild_user_path = try std.fs.path.join(allocator, &.{ root, "missing-user-shellybuild.conf" });
+    const shellybuild_user_path = try std.fs.path.join(allocator, &.{ root, "missing-user-build.toml" });
     defer allocator.free(shellybuild_user_path);
     try std.Io.Dir.cwd().createDirPath(io, cache_root);
     try std.Io.Dir.cwd().createDirPath(io, alpm_root);
@@ -6326,9 +6326,9 @@ test "prepared non-chroot split package builds use the custom builder" {
     defer allocator.free(db_path);
     const package_cache = try std.fs.path.join(allocator, &.{ root, "packages" });
     defer allocator.free(package_cache);
-    const shellybuild_system_path = try std.fs.path.join(allocator, &.{ root, "missing-system-shellybuild.conf" });
+    const shellybuild_system_path = try std.fs.path.join(allocator, &.{ root, "missing-system-build.toml" });
     defer allocator.free(shellybuild_system_path);
-    const shellybuild_user_path = try std.fs.path.join(allocator, &.{ root, "missing-user-shellybuild.conf" });
+    const shellybuild_user_path = try std.fs.path.join(allocator, &.{ root, "missing-user-build.toml" });
     defer allocator.free(shellybuild_user_path);
     try std.Io.Dir.cwd().createDirPath(io, remote_root);
     try std.Io.Dir.cwd().createDirPath(io, cache_root);

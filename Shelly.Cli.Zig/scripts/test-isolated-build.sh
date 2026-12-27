@@ -51,13 +51,13 @@ build() {
   test "$(id -g)" = 1000
   test "$PWD" = "$srcdir"
   test -x /build/source
-  test -r /etc/shellybuild.conf
+  test -r /etc/shelly/build.toml
   for path in / /build /usr/local/libexec /usr/local/libexec/shelly /usr/local/libexec/shelly/shelly; do
     test "$(stat -c '%u:%g:%a' "$path")" = 0:0:755
   done
-  test "$(stat -c '%u:%g:%a' /etc/shellybuild.conf)" = 0:0:644
+  test "$(stat -c '%u:%g:%a' /etc/shelly/build.toml)" = 0:0:644
   for setting in 'build = "/build/work"' 'packages = "/build/artifacts"' 'sources = "/build/sources"' 'logs = "/build/logs"'; do
-    grep -Fxq "$setting" /etc/shellybuild.conf
+    grep -Fxq "$setting" /etc/shelly/build.toml
   done
   for path in /build/source /build/artifacts /build/work /build/sources /build/logs /home/shelly-build; do
     test "$(stat -c '%u:%g' "$path")" = 1000:1000

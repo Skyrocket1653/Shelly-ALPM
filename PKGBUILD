@@ -25,7 +25,7 @@ _libpearl_ver=0.1.4
 # Source tarball from GitHub release
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Seafoam-Labs/Shelly-ALPM/archive/v${pkgver}.tar.gz"
         "libpearl-${_libpearl_ver}.tar.gz::https://github.com/Seafoam-Labs/libpearl/archive/refs/tags/v${_libpearl_ver}.tar.gz"
-        'shellybuild.conf'
+        'build.toml'
         'com.shellyorg.shelly.desktop'
         'com.shellyorg.shelly-notifications.desktop'
         'shelly-flatpak-integrate'
@@ -33,7 +33,7 @@ source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Seafoam-Labs/Shelly-ALP
 
 sha256sums=('525932a633cb296f5d24ca47cef22f2587a2a7dcd1d5c50c2567ab5e67177117'
             '5d7a9ac8d4f5ebe044d42d4482ac093e292fc6e19cadbf2f1fdcfc78d0ec5c4f'
-            '14822fabf00c21937d4df2e634d95e1c2d1666ec211ab9d0531f688909208f56'
+            '6c3b54cf1fda3ced657ca473f28e7788e11edcea099ce673d1a1e5fc80173900'
             '06369918798920c1e4dc199c514bf4c6c57a7ff2479d7b11bbaa3bb3a1eaf6db'
             'b4b14fd51f4bcaf0c21fcec7a1afbf08ebd36fbc309d13d02853456a39f04f0b'
             '8152640d49126120d93f2ad63c36df485a7edeb9d2c9b665cec7a7c98a157406'
@@ -178,7 +178,7 @@ package_shelly() {
   pkgdesc="Shelly: A Modern Arch Package Manager"
   provides=('shelly' "shelly-tui=${pkgver}" "libpearl=${_libpearl_ver}")
   conflicts=('shelly-git' 'shelly-bin' 'shelly-tui' 'shelly-tui-git' 'libpearl')
-  backup=('etc/shellybuild.conf')
+  backup=('etc/shelly/build.toml')
   depends=(
       "${_shelly_native_depends[@]}"
       'gtk4'
@@ -234,7 +234,7 @@ package_shelly() {
   fi
   install -Dm755 out-key/bin/shelly-key "$pkgdir/usr/bin/shelly-key"
   install -Dm755 out-tui/bin/Shelly_Tui "$pkgdir/usr/bin/shelly-tui"
-  install -Dm644 "$srcdir/shellybuild.conf" "$pkgdir/etc/shellybuild.conf"
+  install -Dm644 "$srcdir/build.toml" "$pkgdir/etc/shelly/build.toml"
 
   # Install desktop entries
   install -Dm644 "$srcdir/com.shellyorg.shelly.desktop" \

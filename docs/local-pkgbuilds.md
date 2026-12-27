@@ -21,7 +21,7 @@ shelly pkgbuild path remove ~/exports/git/linux-setup/pkgbuilds
 ```
 
 The path registry is stored in
-`/etc/shelly/pkgbuild-paths.json` (administrator-owned, shared across users). Removing a path unregisters it; it does
+`/etc/shelly/pkgbuild-paths.toml` (administrator-owned, shared across users). Removing a path unregisters it; it does
 not delete the recipes or uninstall packages. The declarative manifest has its
 own independent `[pkgbuild].paths` list, relative to the manifest's directory.
 It does not modify or inherit this registry.

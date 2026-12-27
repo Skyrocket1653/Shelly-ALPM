@@ -87,7 +87,7 @@ pkgname = shelly-cli
 	conflicts = shelly-git<3.1.6.r0
 	conflicts = shelly-bin
 	conflicts = shelly-cli-git
-	backup = etc/shellybuild.conf
+	backup = etc/shelly/build.toml
 
 pkgname = shelly-flatpak-backend
 	pkgdesc = Optional native Flatpak backend for Shelly (Devario release build)

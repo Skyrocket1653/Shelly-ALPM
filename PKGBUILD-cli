@@ -28,9 +28,9 @@ esac
 makedepends+=('binutils' "${_shelly_native_depends[@]}")
 
 source=("${pkgname}::git+https://github.com/Seafoam-Labs/Shelly-ALPM.git#branch=development"
-        'shellybuild.conf')
+        'build.toml')
 sha256sums=('SKIP'
-            '14822fabf00c21937d4df2e634d95e1c2d1666ec211ab9d0531f688909208f56')
+            '6c3b54cf1fda3ced657ca473f28e7788e11edcea099ce673d1a1e5fc80173900')
 conflicts=('shelly' 'shelly-git' 'shelly-bin')
 
 pkgver() {
@@ -89,7 +89,7 @@ check() {
 
 package_shelly-cli() {
   pkgdesc='Native Shelly package-manager CLI beta'
-  backup=('etc/shellybuild.conf')
+  backup=('etc/shelly/build.toml')
   depends=(
     'diffutils'
     'git'
@@ -132,8 +132,8 @@ package_shelly-cli() {
   fi
   install -Dm755 "${srcdir}/zig-out-key/bin/shelly-key" \
     "${pkgdir}/usr/bin/shelly-key"
-  install -Dm644 "${srcdir}/shellybuild.conf" \
-    "${pkgdir}/etc/shellybuild.conf"
+  install -Dm644 "${srcdir}/build.toml" \
+    "${pkgdir}/etc/shelly/build.toml"
   install -Dm644 "${srcdir}/shelly.bash" \
     "${pkgdir}/usr/share/bash-completion/completions/shelly"
   install -Dm644 "${srcdir}/shelly.fish" \

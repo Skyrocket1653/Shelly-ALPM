@@ -85,6 +85,7 @@ const routes = [_]Route{
     .{ .path = "flatpak update list", .operation = "list-updates flatpak", .scoped = &.{ "--json", "--ui-mode" } },
     .{ .path = "flatpak update run", .operation = "upgrade flatpak", .scoped = &.{ "--no-confirm", "--ui-mode" } },
     .{ .path = "flatpak update packages", .operation = "update flatpak", .scoped = &.{ "--no-confirm", "--ui-mode" } },
+    .{ .path = "appimage config", .operation = "config appimage", .scoped = &.{"--ui-mode"} },
     .{ .path = "appimage install", .operation = "install appimage", .scoped = &.{ "--no-confirm", "--ui-mode" } },
     .{ .path = "appimage uninstall", .operation = "remove appimage", .scoped = &.{ "--no-confirm", "--ui-mode" } },
     .{ .path = "appimage sync", .operation = "sync appimage", .scoped = &.{ "--no-confirm", "--ui-mode" } },
@@ -185,7 +186,7 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
         try add(allocator, &commands, route.path, item);
     }
     for (legacy.commands) |command| {
-        if (!command.hasAction or command.isBranch) continue;
+        if (!command.hasAction or command.isBranch or eql(command.path, "shelly config appimage")) continue;
         for ([_][]const u8{ "shelly config ", "shelly keyring ", "shelly repo-db " }) |prefix| {
             if (!std.mem.startsWith(u8, command.path, prefix)) continue;
             var item = command;
@@ -695,4 +696,17 @@ test "ordered URL and backend lists accept mixed repeated options" {
         &.{ "aur", "search", "demo", "--aur-url=https://one.example" },
         &.{ "aur", "search", "demo", "--aur-urls=https://one.example|" },
     }) |args| try std.testing.expect((try parser.parse(a, &manifest, args)) == .failure);
+}
+
+test "appimage configuration is scoped to the appimage backend" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const legacy = try spec.Manifest.load(a);
+    const public = try load(a, &legacy);
+    const result = try parser.parse(a, &public, &.{ "appimage", "config", "Editor", "--clear-args" });
+    try std.testing.expect(result == .dispatch);
+    const translated = try translate(a, &legacy, result.dispatch);
+    try std.testing.expectEqualStrings("shelly config appimage", translated.command.path);
+    try std.testing.expect(public.findByPath("shelly config appimage") == null);
 }

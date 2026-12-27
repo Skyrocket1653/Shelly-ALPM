@@ -4,6 +4,7 @@ const model = @import("model.zig");
 const runtime = @import("../runtime/context.zig");
 const xdg = @import("../runtime/xdg.zig");
 const native_defaults = @import("defaults.zig");
+const storage = @import("toml_storage.zig");
 
 pub const Manager = struct {
     context: *runtime.RuntimeContext,
@@ -23,6 +24,26 @@ pub const Manager = struct {
             self.context.io,
             config_path,
             self.context.allocator,
+            .limited(4 * 1024 * 1024),
+        ) catch |err| switch (err) {
+            error.FileNotFound => return self.readLegacy(config),
+            else => return err,
+        };
+        // Do not silently overwrite malformed human-edited TOML or fall back
+        // to an older JSON file after migration.
+        try config.overlay(try storage.parse(self.context.allocator, contents));
+        try self.overlayUserAppImage(&config);
+        return config;
+    }
+
+    fn readLegacy(self: Manager, defaults_config: model.Config) !model.Config {
+        var config = defaults_config;
+        const a = self.context.allocator;
+        const config_path = try std.fs.path.join(a, &.{ std.fs.path.dirname(try self.path()).?, "config.json" });
+        const contents = std.Io.Dir.cwd().readFileAlloc(
+            self.context.io,
+            config_path,
+            a,
             .limited(4 * 1024 * 1024),
         ) catch |err| switch (err) {
             error.FileNotFound => {
@@ -51,6 +72,9 @@ pub const Manager = struct {
             return config;
         }
         try config.overlay(parsed.object);
+        // Keep the legacy file intact for rollback; TOML is authoritative once
+        // written. Unprivileged readers can use legacy policy without writes.
+        if (@import("builtin").is_test or std.c.geteuid() == 0) try self.save(&config);
         try self.overlayUserAppImage(&config);
         return config;
     }
@@ -117,11 +141,7 @@ pub const Manager = struct {
 
         var output = std.Io.Writer.Allocating.init(self.context.allocator);
         defer output.deinit();
-        try std.json.Stringify.value(
-            std.json.Value{ .object = config.values },
-            .{ .whitespace = .indent_2, .escape_unicode = true },
-            &output.writer,
-        );
+        try storage.write(&output.writer, config.values);
 
         // Staged in a sibling file and renamed into place, so an interrupted
         // write can never leave an empty or half written configuration behind.
@@ -182,7 +202,7 @@ fn warn(context: *runtime.RuntimeContext, comptime format: []const u8, args: any
 /// that cannot be repaired must be reported once per run, not once per read.
 var unreadable_config_reported = std.atomic.Value(bool).init(false);
 
-test "creates, updates, and reloads the XDG config file" {
+test "creates, updates, and reloads the TOML config file" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     var absolute_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -216,21 +236,24 @@ test "creates, updates, and reloads the XDG config file" {
 
     const saved = try temporary.dir.readFileAlloc(
         std.testing.io,
-        "shelly/config.json",
+        "shelly/config.toml",
         std.testing.allocator,
         .limited(1024 * 1024),
     );
     defer std.testing.allocator.free(saved);
-    // Compare the JSON data, not the indentation or object field order.
+    // Compare the parsed data, not whitespace or field order.
     // Arrays must retain their element order because AUR URLs are prioritized.
     const expected = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), native_defaults.json, .{});
-    const actual = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), saved, .{});
+    const actual = try storage.parse(arena.allocator(), saved);
     try std.testing.expect(expected == .object);
-    try std.testing.expect(actual == .object);
-    try std.testing.expectEqual(expected.object.count(), actual.object.count());
+    try std.testing.expectEqual(expected.object.count() - 1, actual.count());
     var defaults = expected.object.iterator();
     while (defaults.next()) |entry| {
-        const value = actual.object.get(entry.key_ptr.*) orelse return error.TestExpectedEqual;
+        if (entry.value_ptr.* == .null) {
+            try std.testing.expect(actual.get(entry.key_ptr.*) == null);
+            continue;
+        }
+        const value = actual.get(entry.key_ptr.*) orelse return error.TestExpectedEqual;
         try std.testing.expectEqualStrings(
             try std.json.Stringify.valueAlloc(arena.allocator(), entry.value_ptr.*, .{}),
             try std.json.Stringify.valueAlloc(arena.allocator(), value, .{}),
@@ -361,12 +384,11 @@ test "legacy AUR URL settings migrate to an ordered array on write and reload" {
 
     try std.testing.expectEqualStrings("https://first.example|https://aur.archlinux.org", (try manager.get("AurUrls")).?);
     try std.testing.expect(try manager.update("ParallelDownloadCount", "22"));
-    const saved = try readShellyFile(&temporary, "config.json");
+    const saved = try readShellyFile(&temporary, "config.toml");
     defer std.testing.allocator.free(saved);
-    const migrated = try std.json.parseFromSliceLeaky(std.json.Value, a, saved, .{});
-    try std.testing.expect(migrated == .object);
-    try std.testing.expect(migrated.object.get("AurUrl") == null);
-    const urls = migrated.object.get("AurUrls") orelse return error.TestExpectedEqual;
+    const migrated = try storage.parse(a, saved);
+    try std.testing.expect(migrated.get("AurUrl") == null);
+    const urls = migrated.get("AurUrls") orelse return error.TestExpectedEqual;
     try std.testing.expect(urls == .array);
     try std.testing.expectEqual(@as(usize, 2), urls.array.items.len);
     for (urls.array.items) |url| try std.testing.expect(url == .string);
@@ -378,6 +400,11 @@ test "legacy AUR URL settings migrate to an ordered array on write and reload" {
     try std.testing.expectEqualStrings("22", (try manager.get("ParallelDownloadCount")).?);
     try manager.reset();
     try std.testing.expectEqualStrings("https://aur.archlinux.org", (try manager.get("AurUrls")).?);
+    // Old JSON remains a backup and cannot override the new TOML.
+    const legacy = try readShellyFile(&temporary, "config.json");
+    defer std.testing.allocator.free(legacy);
+    try std.testing.expectEqualStrings("{\"AurUrl\":\"https://first.example|https://aur.archlinux.org\"}", legacy);
+    try std.testing.expectEqualStrings("100", (try manager.get("ParallelDownloadCount")).?);
 }
 
 test "read falls back to the defaults for an empty configuration file" {
@@ -399,9 +426,9 @@ test "read falls back to the defaults for an empty configuration file" {
     defer std.testing.allocator.free(kept);
     try std.testing.expectEqual(@as(usize, 0), kept.len);
 
-    const rewritten = try readShellyFile(&temporary, "config.json");
+    const rewritten = try readShellyFile(&temporary, "config.toml");
     defer std.testing.allocator.free(rewritten);
-    try std.testing.expect(std.mem.indexOf(u8, rewritten, "\"ParallelDownloadCount\": 100") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rewritten, "parallel_download_count = 100") != null);
     try std.testing.expect(std.mem.indexOf(u8, fixture.warnings(), "UnexpectedEndOfInput") != null);
     try std.testing.expect(std.mem.indexOf(u8, fixture.warnings(), "config.json.corrupt") != null);
 }
@@ -444,7 +471,7 @@ test "read falls back to the defaults for a configuration that is not an object"
     try std.testing.expect(std.mem.indexOf(u8, fixture.warnings(), "InvalidConfig") != null);
 }
 
-test "read leaves a readable configuration file alone" {
+test "read migrates a readable legacy file without corrupt backup" {
     var temporary = std.testing.tmpDir(.{});
     defer temporary.cleanup();
     try seedConfig(&temporary, "{\n  \"ParallelDownloadCount\": 7\n}");
@@ -484,9 +511,9 @@ test "read still returns the defaults when the unreadable file cannot be kept" {
     try std.testing.expect(std.mem.indexOf(u8, fixture.warnings(), "Could not keep a copy") != null);
     try std.testing.expect(std.mem.indexOf(u8, fixture.warnings(), "A copy was kept as") == null);
 
-    const rewritten = try readShellyFile(&temporary, "config.json");
+    const rewritten = try readShellyFile(&temporary, "config.toml");
     defer std.testing.allocator.free(rewritten);
-    try std.testing.expect(std.mem.indexOf(u8, rewritten, "\"ParallelDownloadCount\": 100") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rewritten, "parallel_download_count = 100") != null);
 }
 
 test "read still returns the defaults when the repair cannot be written" {
@@ -534,7 +561,7 @@ test "save leaves no staging files beside the configuration file" {
     var others: usize = 0;
     var iterator = directory.iterate();
     while (try iterator.next(std.testing.io)) |entry| {
-        if (!std.mem.eql(u8, entry.name, "config.json")) others += 1;
+        if (!std.mem.eql(u8, entry.name, "config.toml")) others += 1;
     }
     try std.testing.expectEqual(@as(usize, 0), others);
     try std.testing.expectEqual(@as(usize, 0), fixture.warnings().len);

@@ -32,16 +32,48 @@ pub fn resolvePath(context: *runtime.RuntimeContext, path: []const u8, base: []c
 }
 
 fn registryPath(context: *runtime.RuntimeContext) ![]const u8 {
-    if (!@import("builtin").is_test) return context.allocator.dupe(u8, managed.config ++ "/pkgbuild-paths.json");
-    return std.fs.path.join(context.allocator, &.{ try xdg.configHome(context), "shelly", "pkgbuild-paths.json" });
+    if (!@import("builtin").is_test) return context.allocator.dupe(u8, managed.config ++ "/pkgbuild-paths.toml");
+    return std.fs.path.join(context.allocator, &.{ try xdg.configHome(context), "shelly", "pkgbuild-paths.toml" });
+}
+
+const Registry = struct { paths: []const []const u8 = &.{} };
+
+fn parsePaths(a: std.mem.Allocator, bytes: []const u8) ![]const []const u8 {
+    var reader = @import("toml").Parser(Registry).init(a);
+    defer reader.deinit();
+    reader.options.disallow_unknown_fields = true;
+    const parsed = try reader.parseString(bytes);
+    defer parsed.deinit();
+    const paths = try a.alloc([]const u8, parsed.value.paths.len);
+    for (parsed.value.paths, paths) |path, *copy| copy.* = try a.dupe(u8, path);
+    return paths;
 }
 
 pub fn readPaths(context: *runtime.RuntimeContext) ![]const []const u8 {
-    const bytes = cwd().readFileAlloc(context.io, try registryPath(context), context.allocator, .limited(1024 * 1024)) catch |err| switch (err) {
-        error.FileNotFound => return &.{},
+    const a = context.allocator;
+    const path = try registryPath(context);
+    const bytes = cwd().readFileAlloc(context.io, path, a, .limited(1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => {
+            const legacy = try std.fs.path.join(a, &.{ std.fs.path.dirname(path).?, "pkgbuild-paths.json" });
+            const old = cwd().readFileAlloc(context.io, legacy, a, .limited(1024 * 1024)) catch |failure| switch (failure) {
+                error.FileNotFound => return &.{},
+                else => return failure,
+            };
+            return (try std.json.parseFromSlice([]const []const u8, a, old, .{ .allocate = .alloc_always })).value;
+        },
         else => return err,
     };
-    return (try std.json.parseFromSlice([]const []const u8, context.allocator, bytes, .{ .allocate = .alloc_always })).value;
+    return parsePaths(a, bytes);
+}
+
+fn writePaths(context: *runtime.RuntimeContext, paths: []const []const u8) !void {
+    const a = context.allocator;
+    var output: std.Io.Writer.Allocating = .init(a);
+    defer output.deinit();
+    try output.writer.writeAll("paths = ");
+    try std.json.Stringify.value(paths, .{}, &output.writer);
+    try output.writer.writeByte('\n');
+    try atomicWrite(context, try registryPath(context), output.writer.buffered());
 }
 
 fn atomicWrite(context: *runtime.RuntimeContext, path: []const u8, data: []const u8) !void {
@@ -526,10 +558,10 @@ fn updateState(context: *runtime.RuntimeContext, recipe: Recipe, no_devel: bool,
         return .unknown;
     }
     const comparison = (try compareRecipeVersion(a, metadata, current)) orelse {
-                detail.* = "Recipe version cannot be determined";
-                return .unknown;
-            };
-            if (comparison < 0) detail.* = "Recipe version is older than installed version";
+        detail.* = "Recipe version cannot be determined";
+        return .unknown;
+    };
+    if (comparison < 0) detail.* = "Recipe version is older than installed version";
     return if (comparison > 0) .update_available else if (comparison == 0) .untracked else .unknown;
 }
 
@@ -658,7 +690,7 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
         var updated: std.ArrayList([]const u8) = .empty;
         for (paths) |path| if (!eql(path, canonical)) try updated.append(a, path);
         if (add) try updated.append(a, canonical) else if (paths.len == updated.items.len) return error.PathNotRegistered;
-        try atomicWrite(context, try registryPath(context), try std.json.Stringify.valueAlloc(a, updated.items, .{}));
+        try writePaths(context, updated.items);
         return;
     }
     var index = try discover(context, paths, base);
@@ -762,4 +794,13 @@ test "local snapshots ignore manual builds and materialize safe file links" {
     try temporary.dir.writeFile(t.io, .{ .sub_path = "outside", .data = "not a recipe input" });
     try temporary.dir.symLink(t.io, "../outside", "recipe/escapes.patch", .{});
     try t.expectError(error.UnsupportedRecipeFileType, snapshot(&context, source, null));
+}
+
+test "TOML registry retains collection priority" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const paths = try parsePaths(arena.allocator(), "paths = [\"/first collection\", \"/second\"]");
+    try std.testing.expectEqual(@as(usize, 2), paths.len);
+    try std.testing.expectEqualStrings("/first collection", paths[0]);
+    try std.testing.expectEqualStrings("/second", paths[1]);
 }

@@ -29,6 +29,10 @@ fn dispatchImpl(
 ) !?u8 {
     if (!std.mem.startsWith(u8, invocation.command.path, "shelly config ")) return null;
     if (std.mem.eql(u8, invocation.command.path, "shelly config appimage")) {
+        if (!@import("builtin").is_test and std.c.geteuid() == 0) {
+            if (try @import("../runtime/elevation.zig").runAsInvokingUser(context, invocation.arguments)) |code| return code;
+            return error.InvokingUserUnavailable;
+        }
         const saved = configureAppImage(context, invocation) catch |err| {
             const message = try std.fmt.allocPrint(context.allocator, "Could not save configuration for AppImage {0f}. {1s}\n\nTechnical details: {2s}", .{ diagnostics.safe(if (invocation.positionals.len > 0) invocation.positionals[0] else "the selected application"), diagnostics.cause(err), @errorName(err) });
             defer context.allocator.free(message);
@@ -38,7 +42,7 @@ fn dispatchImpl(
         if (invocation.globals.ui_mode) try output.writeInfoFrame(context, saved) else try output.writeSuccess(context, saved);
         return 0;
     }
-    if (!@import("builtin").is_test and (std.mem.eql(u8, invocation.command.path, "shelly config reset") or (std.mem.eql(u8, invocation.command.path, "shelly config set") and !std.ascii.eqlIgnoreCase(invocation.positionals[0], "AppImageInstallPath")))) {
+    if (!@import("builtin").is_test and (std.mem.eql(u8, invocation.command.path, "shelly config reset") or std.mem.eql(u8, invocation.command.path, "shelly config parallel") or (std.mem.eql(u8, invocation.command.path, "shelly config set") and !std.ascii.eqlIgnoreCase(invocation.positionals[0], "AppImageInstallPath")))) {
         if (try @import("../runtime/elevation.zig").relaunchIfNeeded(context, invocation.arguments)) |code| return code;
     }
     const manager = config_manager.Manager.init(context);

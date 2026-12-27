@@ -20,13 +20,13 @@ makedepends+=('binutils' "${_shelly_native_depends[@]}")
 
 # Source tarball from GitHub release
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Seafoam-Labs/Shelly-ALPM/archive/v${pkgver}.tar.gz"
-        'shellybuild.conf'
+        'build.toml'
         'com.shellyorg.shelly.desktop'
         'com.shellyorg.shelly-notifications.desktop'
         'shelly-flatpak-integrate'
         'com.shellyorg.shelly.policy')
 
-sha256sums=('9f0041713d366610efb66d16fc2717dd5a655c1fc688617731187425f904be01'
+sha256sums=('6c3b54cf1fda3ced657ca473f28e7788e11edcea099ce673d1a1e5fc80173900'
             '4126da205e91a3ba3b15453c2aeade92f67e16e3386a52aae32fbd3f2e4af9cc'
             '4b7cb0e42eb322de9eb616d22ca05823f91d178db5b8b67497d497ed495aca9c'
             'cf0dc0a6d1865b9010054b36941e7bf4d445c3e7549219889f07ab08283c5c0f'
@@ -132,7 +132,7 @@ package_shelly() {
   pkgdesc="Shelly: A Modern Arch Package Manager"
   provides=('shelly' "shelly-tui=${pkgver}")
   conflicts=('shelly-git' 'shelly-bin' 'shelly-tui' 'shelly-tui-git')
-  backup=('etc/shellybuild.conf')
+  backup=('etc/shelly/build.toml')
   depends=(
       "${_shelly_native_depends[@]}"
       'gtk4'
@@ -181,7 +181,7 @@ package_shelly() {
   fi
   install -Dm755 out-key/bin/shelly-key "$pkgdir/usr/bin/shelly-key"
   install -Dm755 out-tui/bin/Shelly_Tui "$pkgdir/usr/bin/shelly-tui"
-  install -Dm644 "$srcdir/shellybuild.conf" "$pkgdir/etc/shellybuild.conf"
+  install -Dm644 "$srcdir/build.toml" "$pkgdir/etc/shelly/build.toml"
 
   # Install desktop entries
   install -Dm644 "$srcdir/com.shellyorg.shelly.desktop" \

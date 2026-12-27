@@ -1,18 +1,20 @@
-# `shellybuild.conf`
+# `build.toml`
 
-`shellybuild.conf` is Shelly's data-only configuration for the in-process AUR builder. It replaces `makepkg.conf` for that builder only; external `makepkg` commands and clean-chroot builds do not read it.
+`build.toml` is Shelly's data-only configuration for the in-process AUR builder. It replaces `makepkg.conf` for that builder only; external `makepkg` commands and clean-chroot builds do not read it.
 
 ## Precedence
 
-Shelly starts with compiled safe defaults and merges these optional files field by field:
+Shelly starts with compiled safe defaults and merges administrator-owned policy
+field by field, in order:
 
-1. `/etc/shellybuild.conf`
-2. `$XDG_CONFIG_HOME/shelly/shellybuild.conf`
-3. `~/.config/shelly/shellybuild.conf` when `XDG_CONFIG_HOME` is unset or not absolute
+1. Legacy `/etc/shellybuild.conf`
+2. Legacy `/etc/shelly/shellybuild.conf`
+3. `/etc/shelly/build.toml`
 
-The later user layer overrides individual system fields without replacing unrelated fields. Elevated coordinator flows resolve the configuration from the original invoking user's home rather than the root coordinator's XDG directory.
-
-Both files, every section, and every individual key are optional. The packaged `/etc/shellybuild.conf` is a commented template and therefore changes no compiled default until an administrator uncomments a value. An empty or comment-only file is valid.
+Copy existing overrides into the new file and remove the legacy files when
+satisfied. The packaged template is commented, so it will not silently erase
+existing overrides. Production builds use the same policy for ordinary,
+elevated and managed unprivileged workers; user XDG policy is not loaded.
 
 Malformed TOML, unknown sections or keys, unsupported package option names, invalid package extensions, invalid package architectures, and non-absolute destination paths fail before PKGBUILD execution. Missing files are allowed. The format does not evaluate shell code or source fragments.
 

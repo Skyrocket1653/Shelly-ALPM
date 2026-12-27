@@ -169,6 +169,7 @@ pub fn build(b: *std.Build) void {
     });
     builder_test_module.addImport("diagnostics", diagnostics);
     builder_test_module.addImport("PackageManager", test_package_manager);
+    builder_test_module.addImport("toml", package_manager.import_table.get("toml").?);
     builder_test_module.addOptions("build_options", build_options);
     const bootstrap_configuration_tests = b.addTest(.{
         .name = "bootstrap-configuration-test",

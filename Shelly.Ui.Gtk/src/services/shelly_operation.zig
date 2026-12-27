@@ -476,10 +476,10 @@ pub const ShellyCommands = struct {
     }
 
     pub fn configure_appimage_environment(alloc: std.mem.Allocator, name: []const u8, json: []const u8) ![]const []const u8 {
-        return alloc.dupe([]const u8, &.{ "config", "appimage", name, "--replace-env", json });
+        return alloc.dupe([]const u8, &.{ "appimage", "config", name, "--replace-env", json });
     }
 
-    /// Builds `config appimage <name> --set-args=<args>` (or `--clear-args`
+    /// Builds `appimage config <name> --set-args=<args>` (or `--clear-args`
     /// when empty). The value travels attached to the option so launch flags
     /// that start with a dash stay unambiguous. The caller owns the returned
     /// argv and its final element.
@@ -489,7 +489,7 @@ pub const ShellyCommands = struct {
         else
             try std.fmt.allocPrint(alloc, "--set-args={s}", .{args});
         errdefer alloc.free(option);
-        return alloc.dupe([]const u8, &.{ "config", "appimage", name, option });
+        return alloc.dupe([]const u8, &.{ "appimage", "config", name, option });
     }
 
     pub fn configure_appimage(

@@ -7,14 +7,15 @@
 # |___/_| |_|\___|_|_|\__, |_.__/ \__,_|_|_|\__,_(_)___\___/|_| |_|_|
 #                     |___/
 # Shelly has compiled defaults for every setting below.  This installed file is
-# deliberately inert: uncomment only the values that should be system-wide
-# overrides.  Per-user overrides belong in
-# $XDG_CONFIG_HOME/shelly/shellybuild.conf.
+# deliberately inert: uncomment only system-wide overrides.
 #
 # Precedence, lowest to highest, merged field by field:
 #   compiled defaults
-#   /etc/shellybuild.conf
-#   $XDG_CONFIG_HOME/shelly/shellybuild.conf (or ~/.config/shelly/...)
+#   legacy /etc/shellybuild.conf
+#   legacy /etc/shelly/shellybuild.conf
+#   /etc/shelly/build.toml
+#
+# No per-user build policy is read in production.
 #
 # Host classes
 # ------------

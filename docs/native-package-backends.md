@@ -13,11 +13,9 @@ shelly config set NativePackageBackend rlpm
 shelly config set NativePackageBackend libalpm
 ```
 
-The setting is stored in `shelly/config.json` under the resolved XDG configuration
-directory, separately from `pacman.conf`. It takes effect on the next CLI
+The setting is stored as `native_package_backend` in `/etc/shelly/config.toml`, separately from `pacman.conf`. It takes effect on the next CLI
 invocation. GTK uses the same selection through its CLI commands. Bootstrap
-children explicitly receive the selected backend. Existing invoking-user/XDG
-resolution also applies to this setting during privilege elevation.
+children explicitly receive the selected backend. The same system setting applies during privilege elevation.
 
 An unknown value or non-string value fails with `InvalidBackend`. Explicit
 `libalpm` in an RLPM-only build fails with `BackendUnavailable`, before package

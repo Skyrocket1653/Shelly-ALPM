@@ -3721,7 +3721,7 @@ test "makesrcinfo updates pkgver with clean stdout and preserves existing source
     const source_cache = try std.fs.path.join(test_context.arena.allocator(), &.{ directory_path, "source-cache" });
     const configuration = try std.fmt.allocPrint(test_context.arena.allocator(), "[build.env]\nBUILD_ENV_DESCRIPTION = 'Dynamic description'\n[destinations]\nsources = '{s}'\n", .{source_cache});
     try temporary.dir.writeFile(std.testing.io, .{
-        .sub_path = ".config/shelly/shellybuild.conf",
+        .sub_path = ".config/shelly/build.toml",
         .data = configuration,
     });
     try temporary.dir.createDirPath(std.testing.io, "src");
@@ -5352,7 +5352,7 @@ test "dependency plan CLI resolves bootstrap and checks with either native confi
     // cannot dispatch the CLI's __sandbox-exec mode; an outer build sandbox
     // still applies when these tests run from a PKGBUILD check().
     try temporary.dir.createDirPath(io, ".config/shelly");
-    try temporary.dir.writeFile(io, .{ .sub_path = ".config/shelly/shellybuild.conf", .data = "[sandbox]\nenabled = false\n" });
+    try temporary.dir.writeFile(io, .{ .sub_path = ".config/shelly/build.toml", .data = "[sandbox]\nenabled = false\n" });
     const environ = try testEnvironWithHome(allocator, directory);
     defer environ.block.deinit(allocator);
     try temporary.dir.createDir(io, "mirror", .default_dir);

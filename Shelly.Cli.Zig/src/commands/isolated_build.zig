@@ -521,7 +521,11 @@ pub const Root = struct {
     }
 
     pub fn writeBuildConfiguration(self: *Root, contents: []const u8) !void {
-        const path = try self.rootJoin("etc/shellybuild.conf");
+        const config_dir = try self.rootJoin("etc/shelly");
+        defer self.allocator.free(config_dir);
+        try std.Io.Dir.cwd().createDirPath(self.io, config_dir);
+        try std.Io.Dir.cwd().setFilePermissions(self.io, config_dir, .fromMode(0o755), .{});
+        const path = try self.rootJoin("etc/shelly/build.toml");
         defer self.allocator.free(path);
         const file = try std.Io.Dir.cwd().createFile(self.io, path, .{
             .permissions = .fromMode(0o600),
@@ -1332,11 +1336,11 @@ test "isolated configuration permissions survive restrictive umasks and replacem
     try directory.createDirPath(io, "etc");
     const configuration = "[sandbox]\nenabled = false\n";
     try root.writeBuildConfiguration(configuration);
-    try expectStagedInput(directory, "etc/shellybuild.conf", configuration, 0o644);
-    try directory.setFilePermissions(io, "etc/shellybuild.conf", .fromMode(0o600), .{});
+    try expectStagedInput(directory, "etc/shelly/build.toml", configuration, 0o644);
+    try directory.setFilePermissions(io, "etc/shelly/build.toml", .fromMode(0o600), .{});
     const replacement = "[build]\ncheck = false\n";
     try root.writeBuildConfiguration(replacement);
-    try expectStagedInput(directory, "etc/shellybuild.conf", replacement, 0o644);
+    try expectStagedInput(directory, "etc/shelly/build.toml", replacement, 0o644);
 }
 
 test "isolated public source key bundle is readable under restrictive umasks" {

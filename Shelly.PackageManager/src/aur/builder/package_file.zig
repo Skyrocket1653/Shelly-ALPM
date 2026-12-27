@@ -69,7 +69,7 @@ fn reportPackageAccessError(self: *PackageBuilder, phase: []const u8, path: []co
 }
 
 /// Applies the small, content-affecting subset of makepkg's tidy phase
-/// currently modeled by Shelly. PKGBUILD options override shellybuild.conf
+/// currently modeled by Shelly. PKGBUILD options override build.toml
 /// options using the same `option`/`!option` convention as makepkg.
 fn tidyPackage(self: *PackageBuilder, package_build: *const PackageBuild, pkgdir: []const u8) !void {
     const effective = try metadata.effectivePackageOptions(

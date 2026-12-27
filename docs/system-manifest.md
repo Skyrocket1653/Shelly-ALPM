@@ -166,7 +166,9 @@ not declarative updates.
 - AUR and local PKGBUILD updates are restricted to declared packages. Local
   collections come only from the manifest, not the CLI registry. Use
   `--rebuild-untracked` once if an existing installation has no trustworthy
-  local build receipt.
+  local build receipt. An unknown remote check is shown with its failure reason
+  and is not rebuilt automatically. Missing Git revision baselines count as
+  untracked. Human-readable plans and updates use tables; JSON stays available.
 - Flatpak updates match declared application IDs, target user, origin, architecture
   and branch, and pin the selected commit. Ambiguous branches are refused.
 - AppImage updates follow the declared release source and asset selection.
@@ -209,7 +211,7 @@ AUR updates report their source URL in previews.
 An explicit per-package `from` accepts a single AUR base URL or native
 repository name. It wins over the CLI and manifest default list. Ordinary
 strings use the CLI `--aur-urls` if supplied, then `[alpm.aur].urls`, then
-the system `AurUrls` configuration, whose default is the official AUR.
+the system `aur_urls` configuration, whose default is the official AUR.
 An explicit source never falls back. Existing foreign package installations
 do not by themselves establish provenance; future build and update selection
 uses the declared source. Native repository pins remain explicit targets in

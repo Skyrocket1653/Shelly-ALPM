@@ -390,8 +390,8 @@ combine it with `--sync-deps` when the package's dependencies may be missing.
 Choose package compression with `shelly alpm build --compression-level 3` (also
 supported with `--isolated`). Presets 1–5 range from conservative resource use
 to maximum compression effort. Set `package.compression_level` in
-`shellybuild.conf` for a persistent preference; omission preserves library
-defaults. See the [preset mappings and tradeoffs](docs/shellybuild.conf.md#package-compression).
+`build.toml` for a persistent preference; omission preserves library
+defaults. See the [preset mappings and tradeoffs](docs/build.toml.md#package-compression).
 
 Versioned JSON contracts for unattended package-building services are
 available. Probe an installed binary with `shelly version --json` before
@@ -462,10 +462,12 @@ manifest reference](docs/system-manifest.md) for the schema and pruning rules.
 
 ### CLI Configuration
 
-Shelly-CLI uses a JSON configuration file to customize its behavior. On the first run, it automatically creates a
-default configuration file at:
-
-`~/.config/shelly/config.json`
+Shelly-CLI uses administrator-owned TOML configuration at
+`/etc/shelly/config.toml`. A privileged first read initializes defaults or
+migrates the former system JSON file without removing it. Unprivileged
+readers can use defaults or legacy settings without creating system files.
+The GTK preferences and standalone user AppImage install-path override remain
+per-user.
 
 #### Configuration Options
 
@@ -518,8 +520,8 @@ shelly aur install demo --aur-urls=https://first.example --aur-urls=https://seco
 shelly aur update list --aur-urls='https://first.example|https://second.example'
 ```
 
-The same syntax (pipe-separated or JSON array) is accepted by the persistent
-`AurUrls` setting in `/etc/shelly/config.json`. Its default is
+The CLI setting `AurUrls` accepts pipe-separated URLs or a JSON array. It is
+stored as the TOML array `aur_urls` in `/etc/shelly/config.toml`. Its default is
 `["https://aur.archlinux.org"]`. Older `AurUrl` strings are migrated on the
 next configuration write; the old CLI setting name remains a compatibility alias.
 
@@ -547,7 +549,7 @@ aur = ["rewaita", { name = "custom-git", from = "https://other.example" }]
 Both string and inline-table entries can appear in the same list. Repository
 `from` is equivalent to the qualified string `"extra/mesa"`. For unpinned
 AUR packages, the precedence is command-line `--aur-urls`, manifest
-`alpm.aur.urls`, system `AurUrls`, then the built-in official default.
+`alpm.aur.urls`, system `aur_urls`, then the built-in official default.
 A per-package `from` always wins, and never falls back to another service.
 Pinned AUR operations are grouped by their selected service; dependencies
 must already be installed, be available in repositories, or be resolvable

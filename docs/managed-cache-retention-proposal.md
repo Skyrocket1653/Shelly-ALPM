@@ -47,11 +47,9 @@ retention:
 3. Elevation carry-over (`upgradeArgumentsWithCacheCleanPolicy`) only propagates
    the cache policy for aggregate upgrades, because both policy helpers share
    the `upgradesAll` gate.
-4. There is no distribution-level default. User configuration lives in
-   `~/.config/shelly/config.json`, and automated runs (such as Devario's
-   in-target installer transaction) use isolated XDG directories, so the
-   compile-time default in `defaults.zig` is the only thing that governs them —
-   and it is `false`.
+4. The upstream implementation originally used per-user JSON settings.
+   This fork uses the shared `/etc/shelly/config.toml` policy; the built-in
+   default in `defaults.zig` still applies when no override is configured.
 
 A related question: the intended `OperationContext.ask` semantics under
 `--no-confirm` ("safe automatic answers") should arguably not default to

@@ -314,7 +314,7 @@ pub fn cause(err: anyerror) []const u8 {
         error.PkgbuildNotWritable => "Cannot update the calculated package version because the PKGBUILD is not writable. Check its ownership and permissions before generating SRCINFO again.",
         error.BuildDirectoryNotWritable => "The build user cannot write to the build directory. Check its ownership and permissions before retrying.",
         error.InvalidCompressionLevel => "Compression level must be an integer from 1 to 5. Set --compression-level or package.compression_level accordingly.",
-        error.UnsupportedCompressionPresetFormat => "Compression presets require a .pkg.tar.zst, .pkg.tar.gz, .pkg.tar.xz, or .pkg.tar.bz2 package extension. Check package.extension in shellybuild.conf.",
+        error.UnsupportedCompressionPresetFormat => "Compression presets require a .pkg.tar.zst, .pkg.tar.gz, .pkg.tar.xz, or .pkg.tar.bz2 package extension. Check package.extension in build.toml.",
         error.CompressionConfigurationFailed => "The installed libarchive cannot apply the requested compression preset. Check that it includes the native compression library and supports the requested level and worker settings.",
         error.PrivilegedPackageOperationUnsupported => "A package build step requested an operation the non-root builder does not support. Review the command in the build details.",
         error.BuildLogWriteFailed => "Could not write the build log. Check its destination permissions and available space; build details may be incomplete.",

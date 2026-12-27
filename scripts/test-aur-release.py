@@ -45,7 +45,7 @@ import hashlib, os, pathlib, sys, tomllib
 args = sys.argv[1:]
 pkgbuild = pathlib.Path('PKGBUILD')
 if '--updpkgsums' in args:
-    config = pathlib.Path(os.environ['XDG_CONFIG_HOME']) / 'shelly/shellybuild.conf'
+    config = pathlib.Path(os.environ['XDG_CONFIG_HOME']) / 'shelly/build.toml'
     destinations = tomllib.loads(config.read_text())['destinations']
     cache = pathlib.Path(destinations['sources'])
     assert cache.is_dir() and not list(cache.iterdir()), 'must start with a fresh cache'

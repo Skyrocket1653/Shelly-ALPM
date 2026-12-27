@@ -214,7 +214,7 @@ Do not expose libtorrent's C++ ABI to core consumers.
 [Ownership model](flatpak-backend-abi.md#ownership-and-lifetime)
 
 Existing AUR builder isolation does not confine this worker.
-[Builder scope](shellybuild.conf.md#step-sandbox)
+[Builder scope](build.toml.md#step-sandbox)
 
 ### Proposed acquisition contract
 

@@ -8474,7 +8474,7 @@ test "PackageBuilder names the rejected metadata field when a value spans lines"
 }
 
 // Git source acquisition: all-SKIP skip decisions, ref probes, and shallow
-// pinned-ref caches. See docs/shellybuild.conf.md ([build] shallow_git).
+// pinned-ref caches. See docs/build.toml.md ([build] shallow_git).
 
 fn createGitUpstream(allocator: std.mem.Allocator, io: std.Io, directory: std.Io.Dir, path: []const u8) !void {
     try directory.writeFile(io, .{ .sub_path = "source-marker", .data = "checked out\n" });

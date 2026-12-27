@@ -24,8 +24,8 @@ pub fn binHome(context: *const runtime.RuntimeContext) ![]const u8 {
 }
 
 pub fn configPath(context: *const runtime.RuntimeContext) ![]const u8 {
-    if (!@import("builtin").is_test) return context.allocator.dupe(u8, "/etc/shelly/config.json");
-    return std.fs.path.join(context.allocator, &.{ try configHome(context), "shelly", "config.json" });
+    if (!@import("builtin").is_test) return context.allocator.dupe(u8, "/etc/shelly/config.toml");
+    return std.fs.path.join(context.allocator, &.{ try configHome(context), "shelly", "config.toml" });
 }
 
 pub fn aurCache(context: *const runtime.RuntimeContext) ![]const u8 {
@@ -191,7 +191,7 @@ test "uses absolute XDG paths and rejects relative overrides" {
         try shellyCache(&context, &.{"db"}),
     );
     try std.testing.expectEqualStrings(
-        "/tmp/config-root/shelly/config.json",
+        "/tmp/config-root/shelly/config.toml",
         try configPath(&context),
     );
 }

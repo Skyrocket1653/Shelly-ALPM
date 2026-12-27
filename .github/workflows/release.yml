@@ -174,7 +174,7 @@ jobs:
           cp publish/shelly-cli/shelly.bash publish/shelly.bash
           cp publish/shelly-cli/shelly.fish publish/shelly.fish
           cp publish/shelly-cli/_shelly     publish/_shelly
-          cp shellybuild.conf publish/shellybuild.conf
+          cp build.toml publish/build.toml
 
       - name: Generate SHA256 checksums
         run: |
@@ -184,7 +184,7 @@ jobs:
           curl -sL "https://github.com/ZoeyErinBauer/Shelly-ALPM/archive/${VERSION}.tar.gz" -o "source-${VERSION}.tar.gz"
           sha256sum "source-${VERSION}.tar.gz" | sed "s/source-${VERSION}.tar.gz/${VERSION}.tar.gz/" > SHA256SUMS.txt
           # Add binary tarballs, completions, and builder configuration checksums.
-          sha256sum Shelly-ALPM-linux-x64.tar.gz Shelly-CLI-linux-x64.tar.gz Shelly-Flatpak-Backend-linux-x64.tar.gz Shelly-Key-linux-x64.tar.gz shelly.bash shelly.fish _shelly shellybuild.conf >> SHA256SUMS.txt
+          sha256sum Shelly-ALPM-linux-x64.tar.gz Shelly-CLI-linux-x64.tar.gz Shelly-Flatpak-Backend-linux-x64.tar.gz Shelly-Key-linux-x64.tar.gz shelly.bash shelly.fish _shelly build.toml >> SHA256SUMS.txt
           rm "source-${VERSION}.tar.gz"
           cat SHA256SUMS.txt
 
@@ -199,7 +199,7 @@ jobs:
             publish/shelly.bash
             publish/shelly.fish
             publish/_shelly
-            publish/shellybuild.conf
+            publish/build.toml
             publish/SHA256SUMS.txt
           draft: false
           prerelease: false

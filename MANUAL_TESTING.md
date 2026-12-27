@@ -79,9 +79,9 @@ tests.
 CLI equivalents (use the exact installed name):
 
 ```sh
-shelly config appimage YARC --set-env WEBKIT_DISABLE_DMABUF_RENDERER=1
-shelly config appimage YARC --unset-env WEBKIT_DISABLE_DMABUF_RENDERER
-shelly config appimage YARC --clear-env
+shelly appimage config YARC --set-env WEBKIT_DISABLE_DMABUF_RENDERER=1
+shelly appimage config YARC --unset-env WEBKIT_DISABLE_DMABUF_RENDERER
+shelly appimage config YARC --clear-env
 ```
 
 ### AppImage Launch Flags (#2314)
@@ -96,8 +96,8 @@ shelly config appimage YARC --clear-env
 CLI equivalents (use the exact installed name):
 
 ```sh
-shelly config appimage YARC --set-args=--no-sandbox
-shelly config appimage YARC --clear-args
+shelly appimage config YARC --set-args=--no-sandbox
+shelly appimage config YARC --clear-args
 ```
 
 ### Package Search & Display
@@ -375,7 +375,7 @@ Requires a kernel with Landlock enabled (check `cat /sys/kernel/security/lsm`).
   `pkgname` builds that member when no `--package` selection is supplied
 - [ ] `shelly alpm build --package <dynamic-member> PKGBUILD` builds only that
   enabled member and rejects it when its condition evaluates false
-- [ ] With `[sandbox] enabled = true` in `shellybuild.conf`, a PKGBUILD whose
+- [ ] With `[sandbox] enabled = true` in `build.toml`, a PKGBUILD whose
   `build()` runs `ls "$HOME"` fails that listing with "Permission denied" in
   the step output while the build itself completes
 - [ ] The same PKGBUILD lists `$HOME` normally with the sandbox disabled

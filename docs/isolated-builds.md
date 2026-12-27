@@ -21,8 +21,8 @@ package signing when using isolation.
 `--compression-level 1..5` selects the same archive compression presets as a
 direct build. The resolved CLI or `package.compression_level` configuration is
 carried into the guest and applies to every selected split package. See the
-[compression mappings](shellybuild.conf.md#package-compression). A configured
-[`package.carch`](shellybuild.conf.md#package-architecture) is carried into the
+[compression mappings](build.toml.md#package-compression). A configured
+[`package.carch`](build.toml.md#package-architecture) is carried into the
 guest in the same way.
 
 The stable JSON schemas, capability probe, and exit behavior for unattended
@@ -96,7 +96,7 @@ bootstrap targets and executable staging.
 
 The container does not bind the host checkout, home directory, package
 database, configuration directories, or runtime sockets. Its merged
-`shellybuild.conf` uses root-local work, source, log, and artifact paths. The
+`build.toml` uses root-local work, source, log, and artifact paths. The
 staged copy must reproduce the review digest before the builder executes it.
 Shelly explicitly sets guest traversal directories and the staged executable
 to `0755`, and the generated configuration to `0644`, independently of the
@@ -254,7 +254,7 @@ zig build --build-file Shelly.Cli.Zig/build.zig isolated-source-keys-test
 The host repository configuration selected by `--config PATH` or `--config=PATH`
 is used for review, dependency resolution, and root provisioning. It is omitted
 from the guest command because its host path is not staged in the isolated root.
-The guest continues to use the generated `/etc/shellybuild.conf`. Run the
+The guest continues to use the generated `/etc/shelly/build.toml`. Run the
 argument-forwarding and guest build-policy regressions without elevation with:
 
 ```sh
@@ -344,15 +344,15 @@ in the foreground before starting Shelly as the background process under test:
 Shelly.Cli.Zig/scripts/test-isolated-cancellation.sh
 ```
 
-Native build PATH additions from `[build] extra_path` in `shellybuild.conf` are
+Native build PATH additions from `[build] extra_path` in `build.toml` are
 preserved in the generated guest configuration. They refer to paths inside the
 guest and must exist there; they do not create host bind mounts. A host-only
 custom toolchain path must be removed from the effective configuration before
-an isolated build. See [build PATH configuration](shellybuild.conf.md#build-executable-search-path).
+an isolated build. See [build PATH configuration](build.toml.md#build-executable-search-path).
 
 Explicit `[build.env]` assignments are also preserved in the guest configuration
 and applied after dropping to the guest build user. Values remain literal and
 override the guest builder's inherited environment. Paths in those values refer
 to the guest filesystem and do not create host mounts. See
-[build environment variables](shellybuild.conf.md#build-environment-variables)
+[build environment variables](build.toml.md#build-environment-variables)
 for configuration precedence and reserved names.

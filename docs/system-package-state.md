@@ -4,10 +4,10 @@ The native CLI uses shared administrator-owned configuration and receipts:
 
 | Purpose | Path |
 | --- | --- |
-| Package-manager settings | `/etc/shelly/config.json` |
-| Build policy | `/etc/shellybuild.conf` and optional `/etc/shelly/shellybuild.conf` |
+| Package-manager settings | `/etc/shelly/config.toml` |
+| Build policy | `/etc/shelly/build.toml` |
 | Default declarative manifest | `/etc/shelly/manifest.toml` |
-| CLI local recipe collections | `/etc/shelly/pkgbuild-paths.json` |
+| CLI local recipe collections | `/etc/shelly/pkgbuild-paths.toml` |
 | AUR VCS tracking | `/var/lib/shelly/vcs.json` |
 | Local build receipts | `/var/lib/shelly/pkgbuild/` |
 | AUR checkout/cache | `/var/cache/shelly/aur/` |
@@ -30,7 +30,8 @@ databases and application/UI caches remain disposable per-user caches.
 Native AUR installs and upgrades, declarative changes and collection PKGBUILD
 builds use a root coordinator to install dependencies and packages, and use
 the existing unprivileged builder boundary for recipe code. The coordinator
-uses nobody's credentials, not the login user's credentials. Local recipes
+uses nobody's credentials, not the login user's credentials. Managed worker
+processes drop supplementary groups and cannot gain new privileges through exec. Local recipes
 are snapshotted without changing ownership of the original checkout. Direct
 root `alpm build` snapshots and retains the workspace; use an ordinary user for
 direct source-tree metadata edits. The root coordinator stages its own running executable as a root-owned
@@ -53,11 +54,31 @@ appropriately. The nobody account is shared on many distributions; avoid
 running unrelated untrusted services with the same UID, or use isolation for
 untrusted builds.
 
+## Configuration formats
+
+The administrator-editable settings and registered local collections are TOML.
+For example, the collection file contains `paths = ["/srv/pkgbuilds"]`.
+TOML has no null value; omit optional settings to use defaults.
+System TOML uses lowercase snake_case keys (such as `aur_urls` and
+`parallel_download_count`). The existing CLI property names (such as
+`AurUrls`) and JSON interfaces are unchanged. Previously written PascalCase
+TOML keys are accepted and normalized on the next save; specifying both
+spellings of one setting is rejected. JSON remains the format for machine-written receipts, VCS state,
+and frontend interoperability. AppImage-specific launch settings use
+`shelly appimage config NAME --set-env KEY=VALUE`.
+
+Existing system `config.json` is read if TOML does not exist and migrated
+on the first privileged read; `pkgbuild-paths.json` is read until the first
+registry change writes TOML. Both legacy files are retained. The new TOML
+files take precedence; malformed TOML fails instead of silently falling
+back to old JSON. Standalone per-user AppImage configuration still uses the
+GTK-compatible user JSON override.
+
 ## Migration
 
 No legacy user directory is automatically copied into privileged state. Inspect
 your old configuration, copy only trusted package-policy settings into
-`/etc/shelly/config.json`, and register the desired collections again with
+`/etc/shelly/config.toml`, and register the desired collections again with
 `shelly pkgbuild path add /absolute/collection`. Keep source recipes and
 manifests under trusted administrator control: installing a package is a
 privileged act even when its build steps are unprivileged. Existing packages

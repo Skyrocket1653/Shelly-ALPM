@@ -132,7 +132,7 @@ refresh_metadata() ( # refresh_metadata <clone dir>
     config_path="${scratch//\\/\\\\}"
     config_path="${config_path//\"/\\\"}"
     printf '[destinations]\nsources = "%s/sources"\nbuild = "%s/build"\n' \
-        "${config_path}" "${config_path}" > "${scratch}/config/shelly/shellybuild.conf"
+        "${config_path}" "${config_path}" > "${scratch}/config/shelly/build.toml"
     cd "${clone}"
     XDG_CONFIG_HOME="${scratch}/config" \
         "${shelly_bin}" build PKGBUILD --reviewed --no-confirm --updpkgsums

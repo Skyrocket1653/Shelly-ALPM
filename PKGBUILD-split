@@ -244,7 +244,7 @@ package_shelly-cli() {
   # The CLI used to ship inside the monolithic shelly packages: shelly up to
   # 3.1.6-1 and shelly-git before the split (3.1.6rNNNN.gHASH versions).
   conflicts=('shelly<3.1.6-2' 'shelly-git<3.1.6.r0' 'shelly-bin' 'shelly-cli-git')
-  backup=('etc/shellybuild.conf')
+  backup=('etc/shelly/build.toml')
 
   cd "${_srcdir}"
 
@@ -256,7 +256,7 @@ package_shelly-cli() {
     return 1
   fi
   install -Dm755 "${srcdir}/out-key/bin/shelly-key" -t "${pkgdir}/usr/bin"
-  install -Dm644 shellybuild.conf -t "${pkgdir}/etc"
+  install -Dm644 build.toml "${pkgdir}/etc/shelly/build.toml"
 
   install -Dm644 "${srcdir}/shelly.bash" "${pkgdir}/usr/share/bash-completion/completions/shelly"
   install -Dm644 "${srcdir}/shelly.fish" "${pkgdir}/usr/share/fish/vendor_completions.d/shelly.fish"

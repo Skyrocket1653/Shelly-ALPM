@@ -27,7 +27,7 @@ source=(
     "Shelly-Flatpak-Backend-linux-x64-${pkgver}.tar.gz::https://github.com/Seafoam-Labs/Shelly-ALPM/releases/download/v${pkgver}/Shelly-Flatpak-Backend-linux-x64.tar.gz"
     "shelly-updates-symbolic-${pkgver}.svg::https://raw.githubusercontent.com/Seafoam-Labs/Shelly-ALPM/v${pkgver}/assets/shelly-updates-symbolic.svg"
     "shelly-shell-symbolic-${pkgver}.svg::https://raw.githubusercontent.com/Seafoam-Labs/Shelly-ALPM/v${pkgver}/assets/shelly-shell-symbolic.svg"
-    'shellybuild.conf'
+    'build.toml'
     'com.shellyorg.shelly.desktop'
     'com.shellyorg.shelly-notifications.desktop'
     'shelly-flatpak-integrate'
@@ -38,7 +38,7 @@ sha256sums=('14141b4890fec5c453652d2a059a5e57ba334d51bf4e2f2e13d4001d4118c994'
             '602993bd945de98a514ee1522c4a480d92baf0d02a20c84556648409277b1386'
             'cfec9274ece30407404b3c41187c465c68f1a6017394ac31c0be937d06f8a850'
             '27eb0cf269296254f45c68c88a27b0e43817bb6107db8e7edb87ea030730bf25'
-            '14822fabf00c21937d4df2e634d95e1c2d1666ec211ab9d0531f688909208f56'
+            '6c3b54cf1fda3ced657ca473f28e7788e11edcea099ce673d1a1e5fc80173900'
             '06369918798920c1e4dc199c514bf4c6c57a7ff2479d7b11bbaa3bb3a1eaf6db'
             'b4b14fd51f4bcaf0c21fcec7a1afbf08ebd36fbc309d13d02853456a39f04f0b'
             '8152640d49126120d93f2ad63c36df485a7edeb9d2c9b665cec7a7c98a157406'
@@ -54,7 +54,7 @@ package_shelly-bin() {
   pkgdesc="Shelly: A Modern Arch Package Manager (prebuilt binary)"
   provides=("shelly=${pkgver}" "shelly-tui=${pkgver}" "libpearl=${_libpearl_ver}")
   conflicts=('shelly' 'shelly-git' 'shelly-tui' 'shelly-tui-git' 'libpearl')
-  backup=('etc/shellybuild.conf')
+  backup=('etc/shelly/build.toml')
   depends=(
       "${_shelly_native_depends[@]}"
       'gtk4'
@@ -115,7 +115,7 @@ package_shelly-bin() {
 
   # Install Shelly.Key binary
   install -Dm755 "$srcdir/shelly-key" "$pkgdir/usr/bin/shelly-key"
-  install -Dm644 "$srcdir/shellybuild.conf" "$pkgdir/etc/shellybuild.conf"
+  install -Dm644 "$srcdir/build.toml" "$pkgdir/etc/shelly/build.toml"
 
   # Install desktop entries
   install -Dm644 "$srcdir/com.shellyorg.shelly.desktop" \
