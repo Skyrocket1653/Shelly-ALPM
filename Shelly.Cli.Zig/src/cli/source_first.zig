@@ -223,7 +223,7 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
         types.stringOption("--manifest", &.{}, "Path to the declarative TOML manifest", false),
     };
     const status_options = comptime manifest_options ++ [_]spec.Option{
-        types.flag("--no-prune", &.{}, "Do not plan removal of undeclared packages"),
+        types.flag("--no-prune", &.{}, "Do not plan removal of undeclared packages, including system Flatpaks and managed AppImages"),
         backend_selection,
     };
     const build_overrides = comptime [_]spec.Option{
@@ -253,8 +253,8 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
         options: []const spec.Option = &.{},
         scoped: []const []const u8 = &.{},
     }{
-        .{ .path = "dec rebuild", .description = "Reconcile installed packages with the declarative manifest.", .options = &rebuild_options, .scoped = &.{ "--no-confirm", "--json", "--config", "--aur-url" } },
-        .{ .path = "dec status", .description = "Preview changes required by the manifest without modifying the system.", .options = &status_options, .scoped = &.{ "--json", "--config", "--aur-url" } },
+        .{ .path = "dec rebuild", .description = "Reconcile installed packages, pruning undeclared system applications by default.", .options = &rebuild_options, .scoped = &.{ "--no-confirm", "--json", "--config", "--aur-url" } },
+        .{ .path = "dec status", .description = "Preview manifest reconciliation, including default system application pruning.", .options = &status_options, .scoped = &.{ "--json", "--config", "--aur-url" } },
         .{ .path = "dec update list", .description = "Preview updates for the manifest's managed package sources.", .options = &dec_update_options, .scoped = &.{ "--json", "--config", "--aur-url" } },
         .{ .path = "dec update run", .description = "Update managed packages without pruning or installing missing declarations.", .options = &dec_update_run_options, .scoped = &.{ "--no-confirm", "--config", "--aur-url" } },
         .{ .path = "dec export", .description = "Export installed package state as TOML to standard output.", .scoped = &.{"--config"} },

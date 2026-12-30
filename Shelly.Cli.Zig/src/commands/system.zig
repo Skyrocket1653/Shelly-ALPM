@@ -24,6 +24,7 @@ const Action = struct {
     remote: []const u8 = "",
     directory: []const u8 = "",
     ref: []const u8 = "",
+    arch: []const u8 = "",
     recipe: []const u8 = "",
 };
 const Plan = struct {
@@ -127,9 +128,12 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
     }
     // Named users may be offline or different from the invoking account.
     // Elevate once before planning cross-user state or mutating any store.
+    const reconcile_prune = (eql(command, "status") or eql(command, "rebuild")) and !enabled(invocation, "--no-prune");
+    const flatpak_access = if (parsed.value.flatpak) |config| config.sources.len != 0 or (reconcile_prune and config.prune) else false;
+    const appimage_access = if (parsed.value.appimage) |config| config.packages.len != 0 or (reconcile_prune and config.prune) else false;
     if (eql(command, "update run") or (eql(command, "rebuild") and !enabled(invocation, "--dry-run")) or
-        (parsed.value.flatpak != null and selected(invocation, "flatpak")) or
-        (parsed.value.appimage != null and selected(invocation, "appimage")))
+        (flatpak_access and selected(invocation, "flatpak")) or
+        (appimage_access and selected(invocation, "appimage")))
     {
         if (try elevation.relaunchIfNeeded(context, invocation.arguments)) |code| return code;
     }
@@ -142,7 +146,11 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
     }
     var local_index = local_pkgbuild.Index.init(context.allocator);
     defer local_index.deinit();
-    if (selected(invocation, "pkgbuild") and parsed.value.alpm != null and parsed.value.pkgbuild.paths.len != 0) {
+    const needs_local_index = if (parsed.value.alpm) |alpm|
+        (if (alpm.pkgbuild) |source| source.packages.len != 0 else false) or alpm.prune.keep_unknown_foreign_packages
+    else
+        false;
+    if (selected(invocation, "pkgbuild") and needs_local_index and parsed.value.pkgbuild.paths.len != 0) {
         const absolute = try std.Io.Dir.cwd().realPathFileAlloc(context.io, path, context.allocator);
         local_index = try local_pkgbuild.discover(context, parsed.value.pkgbuild.paths, std.fs.path.dirname(absolute).?);
     }
@@ -192,10 +200,12 @@ const UpdateRow = struct {
 fn validateApplicationUsers(context: *runtime.RuntimeContext, manifest: schema.Manifest) !void {
     var names: std.AutoHashMap(u32, []const u8) = .init(context.allocator);
     defer names.deinit();
-    if (manifest.flatpak) |config| for (config.sources) |group| try validateTarget(context, &names, group.users[0]);
+    if (manifest.flatpak) |config| {
+        for (config.sources) |group| try validateTarget(context, &names, group.users[0]);
+        for (config.ignores) |entry| try validateTarget(context, &names, entry.users[0]);
+    }
     if (manifest.appimage) |config| {
         for (config.packages) |package| try validateTarget(context, &names, package.users[0]);
-        for (config.prune.users) |user| try validateTarget(context, &names, schema.canonicalUser(user));
     }
 }
 
@@ -217,8 +227,11 @@ const FlatpakRef = struct {
     commit: []const u8,
 };
 
-fn parseFlatpakRefs(a: std.mem.Allocator, output: []const u8) ![]FlatpakRef {
+const FlatpakRefSource = enum { installed, remote };
+
+fn parseFlatpakRefs(a: std.mem.Allocator, output: []const u8, source: FlatpakRefSource) ![]FlatpakRef {
     var refs: std.ArrayList(FlatpakRef) = .empty;
+    errdefer refs.deinit(a);
     var lines = std.mem.tokenizeScalar(u8, output, '\n');
     while (lines.next()) |line| {
         var fields = std.mem.splitScalar(u8, line, '\t');
@@ -226,27 +239,84 @@ fn parseFlatpakRefs(a: std.mem.Allocator, output: []const u8) ![]FlatpakRef {
         const remote = fields.next() orelse return error.InvalidFlatpakOutput;
         const arch = fields.next() orelse return error.InvalidFlatpakOutput;
         const branch = fields.next() orelse return error.InvalidFlatpakOutput;
-        const commit = fields.next() orelse return error.InvalidFlatpakOutput;
+        const commit = switch (source) {
+            .installed => "",
+            .remote => fields.next() orelse return error.InvalidFlatpakOutput,
+        };
         if (fields.next() != null or !schema.token(id) or !schema.token(remote) or !schema.token(arch) or !schema.token(branch)) return error.InvalidFlatpakOutput;
         try refs.append(a, .{ .id = id, .remote = remote, .arch = arch, .branch = branch, .commit = commit });
     }
     return refs.toOwnedSlice(a);
 }
 
-const flatpak_columns = "--columns=application:f,origin:f,arch:f,branch:f,commit:f";
+// Installed refs use a different column vocabulary from remote refs:
+// list has active/latest, while remote-ls has commit. Only updates need a commit.
+const flatpak_installed_columns = "--columns=application:f,origin:f,arch:f,branch:f";
+const flatpak_remote_columns = flatpak_installed_columns ++ ",commit:f";
 
 fn flatpakRefs(context: *runtime.RuntimeContext, target: Target) ![]FlatpakRef {
-    return parseFlatpakRefs(context.allocator, try target.flatpak(context, &.{ "list", "--app", flatpak_columns }));
+    return parseFlatpakRefs(context.allocator, try target.flatpak(context, &.{ "list", "--app", flatpak_installed_columns }), .installed);
 }
 
 fn fullRef(a: std.mem.Allocator, ref: FlatpakRef) ![]const u8 {
     return std.fmt.allocPrint(a, "app/{s}/{s}/{s}", .{ ref.id, ref.arch, ref.branch });
 }
 
-fn flatpakDeclared(config: schema.Flatpak, id: []const u8, target: []const u8, remote: []const u8) bool {
-    for (config.sources) |group| {
-        if (eql(group.users[0], target) and eql(group.remote, remote) and contains(group.packages, id)) return true;
+fn validateFlatpakCommit(commit: []const u8, length: usize) !void {
+    if (commit.len != length) return error.InvalidFlatpakCommit;
+    for (commit) |c| if (!std.ascii.isHex(c)) return error.InvalidFlatpakCommit;
+}
+
+fn resolveFlatpakCommit(context: *runtime.RuntimeContext, target: Target, ref: FlatpakRef) ![]const u8 {
+    if (ref.commit.len == 64) {
+        try validateFlatpakCommit(ref.commit, 64);
+        return ref.commit;
     }
+    // Some Flatpak versions abbreviate remote-ls commits even for machine output.
+    // Obtain the full hash for this exact ref, and reject a changed publication.
+    try validateFlatpakCommit(ref.commit, 12);
+    const output = try target.flatpak(context, &.{ "remote-info", "--show-commit", ref.remote, try fullRef(context.allocator, ref) });
+    return checkedFlatpakCommit(ref.commit, output);
+}
+
+fn checkedFlatpakCommit(prefix: []const u8, output: []const u8) ![]const u8 {
+    const commit = std.mem.trim(u8, output, " \t\r\n");
+    try validateFlatpakCommit(commit, 64);
+    if (!std.mem.startsWith(u8, commit, prefix)) return error.InvalidFlatpakCommit;
+    return commit;
+}
+
+fn flatpakPin(group: schema.FlatpakSource, id: []const u8) schema.FlatpakPin {
+    for (group.pins) |pin| if (eql(pin.id, id)) return pin;
+    return .{ .id = id };
+}
+
+fn matchesOptional(expected: ?[]const u8, actual: []const u8) bool {
+    return if (expected) |value| eql(value, actual) else true;
+}
+
+fn flatpakPinMatches(group: schema.FlatpakSource, ref: FlatpakRef) bool {
+    const pin = flatpakPin(group, ref.id);
+    return matchesOptional(pin.arch, ref.arch) and matchesOptional(pin.branch, ref.branch);
+}
+
+fn flatpakIgnored(config: schema.Flatpak, target: []const u8, ref: FlatpakRef) bool {
+    for (config.ignores) |entry| {
+        if (eql(entry.users[0], target) and eql(entry.id, ref.id) and matchesOptional(entry.remote, ref.remote) and matchesOptional(entry.arch, ref.arch) and matchesOptional(entry.branch, ref.branch)) return true;
+    }
+    return false;
+}
+
+fn flatpakDeclared(config: schema.Flatpak, target: []const u8, ref: FlatpakRef) bool {
+    for (config.sources) |group| {
+        if (eql(group.users[0], target) and eql(group.remote, ref.remote) and contains(group.packages, ref.id) and flatpakPinMatches(group, ref)) return true;
+    }
+    return false;
+}
+
+fn appimageDeclared(config: schema.AppImage, target: []const u8, name: []const u8) bool {
+    // Includes ignored declarations: their receipts are protected from pruning.
+    for (config.packages) |package| if (eql(package.users[0], target) and eql(package.name, name)) return true;
     return false;
 }
 
@@ -308,6 +378,7 @@ fn validateForceRequests(context: *runtime.RuntimeContext, invocation: *const pa
     const a = context.allocator;
     for (requests) |request| {
         var backend: ?Backend = null;
+        var ignored_match = false;
         if (manifest.alpm) |alpm| {
             if (alpm.pkgbuild) |source| if (contains(source.packages, request.name)) {
                 backend = .pkgbuild;
@@ -320,17 +391,26 @@ fn validateForceRequests(context: *runtime.RuntimeContext, invocation: *const pa
                 backend = .aur;
                 break;
             };
-            if (backend != null and contains(alpm.ignore, request.name)) return force.reject(context, request, "protected by manifest ignore");
+            if (anyAlpm(invocation) and contains(alpm.ignore, request.name)) ignored_match = true;
         }
-        if (manifest.flatpak) |config| for (config.sources) |group| if (contains(group.packages, request.name)) {
-            if (backend != null and backend.? != .flatpak) return force.reject(context, request, "ambiguous backend");
-            backend = .flatpak;
-        };
+        if (manifest.flatpak) |config| {
+            for (config.sources) |group| if (contains(group.packages, request.name)) {
+                if (backend != null and backend.? != .flatpak) return force.reject(context, request, "ambiguous backend");
+                backend = .flatpak;
+            };
+            for (config.ignores) |entry| if (selected(invocation, "flatpak") and eql(entry.id, request.name)) {
+                ignored_match = true;
+            };
+        }
         if (manifest.appimage) |config| for (config.packages) |package| if (eql(package.name, request.name)) {
+            if (package.ignore) {
+                if (selected(invocation, "appimage")) ignored_match = true;
+                continue;
+            }
             if (backend != null and backend.? != .appimage) return force.reject(context, request, "ambiguous backend");
             backend = .appimage;
         };
-        const target = backend orelse return force.reject(context, request, "package is not declared");
+        const target = backend orelse return force.reject(context, request, if (ignored_match) "protected by manifest ignore" else "package is not declared");
         if (!selected(invocation, @tagName(target))) return force.reject(context, request, "backend is not selected");
         switch (target) {
             .repo, .flatpak => if (request.kind != .reinstall) return force.reject(context, request, "use --reinstall for this backend"),
@@ -461,16 +541,17 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
                 var match: ?FlatpakRef = null;
                 for (installed) |item| {
                     if (!eql(item.id, name)) continue;
-                    if (match != null or !eql(item.remote, group.remote)) return error.AmbiguousFlatpakUpdate;
+                    if (match != null or !eql(item.remote, group.remote) or !flatpakPinMatches(group, item)) return error.AmbiguousFlatpakUpdate;
                     match = item;
                 }
                 const ref = match orelse return force.reject(context, .{ .kind = .reinstall, .name = name }, "Flatpak not installed in declared target");
                 try forced_flatpak.append(a, .{ .target = target.name, .ref = ref });
                 try rows.append(a, .{ .backend = .flatpak, .name = name, .scope = target.name, .remote = group.remote, .state = "forced_reinstall" });
             }
-            const remote = try parseFlatpakRefs(a, try target.flatpak(context, &.{ "remote-ls", "--app", "--updates", flatpak_columns, group.remote }));
-            for (remote) |ref| {
-                if (!flatpakDeclared(config, ref.id, target.name, ref.remote) or force.matches(requests, ref.id, .reinstall)) continue;
+            const remote = try parseFlatpakRefs(a, try target.flatpak(context, &.{ "remote-ls", "--app", "--all", "--arch=*", "--updates", flatpak_remote_columns, group.remote }), .remote);
+            for (remote) |candidate| {
+                var ref = candidate;
+                if (!eql(ref.remote, group.remote) or !flatpakDeclared(config, target.name, ref) or force.matches(requests, ref.id, .reinstall)) continue;
                 var matches: usize = 0;
                 var exact = false;
                 for (installed) |item| {
@@ -480,8 +561,7 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
                 }
                 if (!exact) continue;
                 if (matches != 1) return error.AmbiguousFlatpakUpdate;
-                if (ref.commit.len != 64) return error.InvalidFlatpakCommit;
-                for (ref.commit) |c| if (!std.ascii.isHex(c)) return error.InvalidFlatpakCommit;
+                ref.commit = try resolveFlatpakCommit(context, target, ref);
                 try flatpak_targets.append(a, .{ .target = target.name, .ref = ref });
                 try rows.append(a, .{ .backend = .flatpak, .name = ref.id, .scope = target.name, .remote = ref.remote, .new_version = ref.commit });
             }
@@ -490,6 +570,7 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
 
     if (selected(invocation, "appimage")) if (manifest.appimage) |config| {
         for (config.packages) |package| {
+            if (package.ignore) continue;
             const target = try Target.resolve(context, package.users[0]);
             defer target.deinit(a);
             const forced = force.matches(requests, package.name, .reinstall) or force.matches(requests, package.name, .redownload);
@@ -780,39 +861,87 @@ fn protectDependencies(keep: *std.StringHashMap(void), installed: []const list.S
     }
 }
 
+// The system installation is always a prune target. Named users only enter
+// the reconciliation set through non-ignored declarations, never via NSS
+// enumeration or an ignore alone.
+fn flatpakTargets(a: std.mem.Allocator, config: schema.Flatpak, prune: bool) ![]const []const u8 {
+    var targets: std.ArrayList([]const u8) = .empty;
+    if (prune and config.prune) try targets.append(a, "system");
+    for (config.sources) |group| {
+        if (!contains(targets.items, group.users[0])) try targets.append(a, group.users[0]);
+    }
+    return targets.toOwnedSlice(a);
+}
+
+fn appimagePruneTargets(a: std.mem.Allocator, config: schema.AppImage, prune: bool) ![]const []const u8 {
+    if (!prune or !config.prune) return &.{};
+    var targets: std.ArrayList([]const u8) = .empty;
+    try targets.append(a, "system");
+    for (config.packages) |package| {
+        if (!package.ignore and !contains(targets.items, package.users[0])) try targets.append(a, package.users[0]);
+    }
+    return targets.toOwnedSlice(a);
+}
+
+fn flatpakAvailable(context: *runtime.RuntimeContext) !bool {
+    std.Io.Dir.cwd().access(context.io, "/usr/bin/flatpak", .{}) catch |err| switch (err) {
+        error.FileNotFound => return false,
+        else => return err,
+    };
+    return true;
+}
+
 fn planFlatpak(context: *runtime.RuntimeContext, flatpak: schema.Flatpak, prune: bool, plan: *Plan) !void {
     const a = context.allocator;
-    for (flatpak.sources) |group| {
-        const target = try Target.resolve(context, group.users[0]);
+    const targets = try flatpakTargets(a, flatpak, prune);
+    defer a.free(targets);
+    if (targets.len == 0) return;
+    // Flatpak is optional on native-only systems. A requested installation
+    // must still fail loudly if the utility is unavailable.
+    if (!try flatpakAvailable(context)) {
+        if (flatpak.sources.len != 0) return error.FlatpakUnavailable;
+        return;
+    }
+    for (targets) |name| {
+        const target = try Target.resolve(context, name);
         defer target.deinit(a);
         const state = try flatpakRefs(context, target);
+        try planFlatpakState(a, flatpak, target.name, state, prune, plan);
+    }
+}
+
+fn planFlatpakState(a: std.mem.Allocator, flatpak: schema.Flatpak, target: []const u8, state: []const FlatpakRef, prune: bool, plan: *Plan) !void {
+    for (flatpak.sources) |group| {
+        if (!eql(group.users[0], target)) continue;
         for (group.packages) |id| {
             var found = false;
             for (state) |item| {
                 if (!eql(item.id, id)) continue;
                 if (!eql(item.remote, group.remote)) return error.FlatpakOriginConflict;
+                if (!flatpakPinMatches(group, item)) return error.FlatpakRefConflict;
                 if (found) return error.AmbiguousFlatpakRef;
                 found = true;
             }
-            if (!found) try plan.install.append(a, .{ .backend = .flatpak, .name = id, .scope = target.name, .remote = group.remote });
-        }
-        if (prune and flatpak.prune.enabled and (group.prune orelse true)) {
-            for (state) |item| {
-                if (!eql(item.remote, group.remote) or contains(group.packages, item.id)) continue;
-                try plan.remove.append(a, .{ .backend = .flatpak, .name = item.id, .scope = target.name, .remote = group.remote, .ref = try fullRef(a, item) });
+            if (!found) {
+                const pin = flatpakPin(group, id);
+                const ref = if (pin.branch) |branch| try std.fmt.allocPrint(a, "{s}//{s}", .{ id, branch }) else id;
+                try plan.install.append(a, .{ .backend = .flatpak, .name = id, .scope = target, .remote = group.remote, .ref = ref, .arch = pin.arch orelse "" });
             }
         }
+    }
+    if (!prune or !flatpak.prune) return;
+    for (state) |item| {
+        if (flatpakIgnored(flatpak, target, item) or flatpakDeclared(flatpak, target, item)) continue;
+        try plan.remove.append(a, .{ .backend = .flatpak, .name = item.id, .scope = target, .remote = item.remote, .ref = try fullRef(a, item) });
     }
 }
 
 fn planAppImage(context: *runtime.RuntimeContext, appimage: schema.AppImage, prune: bool, plan: *Plan) !void {
     const a = context.allocator;
-    var targets = std.StringHashMap(void).init(a);
-    defer targets.deinit();
     for (appimage.packages) |package| {
+        if (package.ignore) continue;
         const target = try Target.resolve(context, package.users[0]);
         defer target.deinit(a);
-        try targets.put(target.name, {});
         const wanted = try images.path(context, target, package.name);
         const record = try images.receipt(context, target, package.name);
         const exists = try target.exists(context, wanted);
@@ -822,11 +951,10 @@ fn planAppImage(context: *runtime.RuntimeContext, appimage: schema.AppImage, pru
             try plan.install.append(a, .{ .backend = .appimage, .name = package.name, .scope = target.name, .directory = try target.directory(a) });
         }
     }
-    if (!prune or !appimage.prune.enabled) return;
-    for (appimage.prune.users) |user| try targets.put(schema.canonicalUser(user), {});
-    var names = targets.keyIterator();
-    while (names.next()) |name| {
-        const target = try Target.resolve(context, name.*);
+    const targets = try appimagePruneTargets(a, appimage, prune);
+    defer if (targets.len != 0) a.free(targets);
+    for (targets) |name| {
+        const target = try Target.resolve(context, name);
         defer target.deinit(a);
         var dir = std.Io.Dir.cwd().openDir(context.io, try images.receiptDirectory(context, target), .{ .iterate = true, .follow_symlinks = false }) catch |err| switch (err) {
             error.FileNotFound => continue,
@@ -836,9 +964,7 @@ fn planAppImage(context: *runtime.RuntimeContext, appimage: schema.AppImage, pru
         var entries = dir.iterate();
         while (try entries.next(context.io)) |entry| {
             if (entry.kind != .file or !schema.token(entry.name)) continue;
-            for (appimage.packages) |package| {
-                if (eql(package.users[0], target.name) and eql(package.name, entry.name)) break;
-            } else {
+            if (!appimageDeclared(appimage, target.name, entry.name)) {
                 if (try images.receipt(context, target, entry.name)) |record| {
                     try images.verifyReceipt(context, target, record);
                     try plan.remove.append(a, .{ .backend = .appimage, .name = try a.dupe(u8, entry.name), .scope = target.name, .directory = try target.directory(a) });
@@ -917,13 +1043,17 @@ fn installAll(context: *runtime.RuntimeContext, manifest: schema.Manifest, actio
         .flatpak => {
             const target = try Target.resolve(context, action.scope);
             defer target.deinit(context.allocator);
-            _ = try target.flatpak(context, &.{ "install", "--noninteractive", "--assumeyes", action.remote, action.name });
+            var args: std.ArrayList([]const u8) = .empty;
+            try args.appendSlice(a, &.{ "install", "--app", "--noninteractive", "--assumeyes" });
+            if (action.arch.len != 0) try args.append(a, try std.fmt.allocPrint(a, "--arch={s}", .{action.arch}));
+            try args.appendSlice(a, &.{ action.remote, if (action.ref.len != 0) action.ref else action.name });
+            _ = try target.flatpak(context, args.items);
         },
         .appimage => {
             const target = try Target.resolve(context, action.scope);
             defer target.deinit(context.allocator);
             for (manifest.appimage.?.packages) |package| {
-                if (!eql(package.name, action.name) or !eql(package.users[0], action.scope)) continue;
+                if (package.ignore or !eql(package.name, action.name) or !eql(package.users[0], action.scope)) continue;
                 try images.install(context, target, package, null);
                 break;
             } else return error.MissingAppImageDeclaration;
@@ -944,8 +1074,9 @@ fn removeAll(context: *runtime.RuntimeContext, actions: []const Action) !void {
         for (binaries) |binary| {
             if (contains(alpm.items[4..], binary.name)) return error.LocalBinaryNameConflict;
         }
-        try invoke(context, alpm.items);
     }
+    // Flatpak may itself be an undeclared ALPM package. Remove its applications
+    // before native pruning can remove the utility needed for this operation.
     for (actions) |action| switch (action.backend) {
         .flatpak => {
             const target = try Target.resolve(context, action.scope);
@@ -963,12 +1094,43 @@ fn removeAll(context: *runtime.RuntimeContext, actions: []const Action) !void {
         },
         else => {},
     };
+    if (alpm.items.len > 4) try invoke(context, alpm.items);
 }
 
 fn writeString(writer: *std.Io.Writer, value: []const u8) !void {
     var json: std.json.Stringify = .{ .writer = writer };
     try json.write(value);
 }
+fn writeNativeEntry(writer: *std.Io.Writer, source: []const u8, name: []const u8, ignore: bool) !void {
+    try writer.writeAll("   { from = ");
+    try writeString(writer, source);
+    try writer.writeAll(", name = ");
+    try writeString(writer, name);
+    if (ignore) try writer.writeAll(", ignore = true");
+    try writer.writeAll(" },\n");
+}
+
+fn writeFlatpakEntry(writer: *std.Io.Writer, user: []const u8, ref: FlatpakRef) !void {
+    try writer.writeAll("   { from = \"flatpak\", id = ");
+    try writeString(writer, ref.id);
+    try writer.writeAll(", remote = ");
+    try writeString(writer, ref.remote);
+    try writer.writeAll(", arch = ");
+    try writeString(writer, ref.arch);
+    try writer.writeAll(", branch = ");
+    try writeString(writer, ref.branch);
+    try writer.writeAll(", users = [");
+    try writeString(writer, user);
+    try writer.writeAll("] },\n");
+}
+
+fn writeExportSettings(writer: *std.Io.Writer) !void {
+    // An observed inventory is not yet a complete declaration of intent.
+    try writer.writeAll("[alpm.prune]\nenabled = false\n");
+    try writer.writeAll("\n[flatpak]\nprune = false\n\n[appimage]\nprune = false\n");
+    try writer.writeAll("\n[pkgs]\nlist = [\n");
+}
+
 fn exportState(context: *runtime.RuntimeContext, writer: *std.Io.Writer) !void {
     const allocator = context.allocator;
     var native = try list.runReal(context, .standard, .{ .show_hidden = true });
@@ -979,7 +1141,8 @@ fn exportState(context: *runtime.RuntimeContext, writer: *std.Io.Writer) !void {
     defer pm.Manager.OwnedPackage.deinitSlice(allocator, foreign);
     var aur = try list.runReal(context, .aur, .{ .show_hidden = true });
     defer aur.deinit(allocator);
-    try writer.writeAll("[alpm]\nignore = [\n");
+    const flatpak_available = try flatpakAvailable(context);
+    try writeExportSettings(writer);
     for (foreign) |item| {
         const name = item.name() orelse continue;
         var known = false;
@@ -988,71 +1151,37 @@ fn exportState(context: *runtime.RuntimeContext, writer: *std.Io.Writer) !void {
             break;
         };
         if (!known and item.install_reason() == .Explicit) {
-            try writer.writeAll("   ");
-            try writeString(writer, name);
-            try writer.writeAll(",\n");
+            try writeNativeEntry(writer, "alpm", name, true);
         }
     }
-    try writer.writeAll("]\n\n[alpm.prune]\nenabled = false\n\n[[pkgs.installed]]\nrepo = [\n");
     for (native.standard.items) |item| {
-        if (!eql(item.install_reason, "Explicit")) continue;
-        var is_foreign = false;
-        for (foreign) |pkg| if (eql(pkg.name() orelse "", item.name)) {
-            is_foreign = true;
-            break;
-        };
-        if (!is_foreign) {
-            try writer.writeAll("   ");
-            try writeString(writer, item.name);
-            try writer.writeAll(",\n");
-        }
+        if (!eql(item.install_reason, "Explicit") or isForeign(foreign, item.name)) continue;
+        try writeNativeEntry(writer, "repo", item.name, false);
     }
-    try writer.writeAll("]\naur = [\n");
     for (aur.aur.items) |item| if (item.explicit) {
-        try writer.writeAll("   ");
-        try writeString(writer, item.name);
-        try writer.writeAll(",\n");
+        try writeNativeEntry(writer, "aur", item.name, false);
     };
-    try writer.writeAll("]\n");
     // Export only the system installation and the explicitly identifiable
     // calling account. Never interpret root's home as a user installation.
-    std.Io.Dir.cwd().access(context.io, "/usr/bin/flatpak", .{}) catch |err| switch (err) {
-        error.FileNotFound => return,
-        else => return err,
-    };
-    const account = try pm.user_account.caller(allocator, context.environ);
-    defer account.deinit(allocator);
-    const targets: []const []const u8 = if (account.uid == 0) &.{"system"} else &.{ "system", account.username };
-    try writer.writeAll("\n[flatpak.prune]\nenabled = false\n");
-    for (targets) |name| {
-        const target = try Target.resolve(context, name);
-        defer target.deinit(allocator);
-        const state = try flatpakRefs(context, target);
-        var remotes = std.StringHashMap(void).init(allocator);
-        defer remotes.deinit();
-        for (state) |item| {
-            if (remotes.contains(item.remote)) continue;
-            try remotes.put(item.remote, {});
-            try writer.writeAll("\n[[flatpak.sources]]\nusers = [");
-            try writeString(writer, name);
-            try writer.writeAll("]\nremote = ");
-            try writeString(writer, item.remote);
-            try writer.writeAll("\npackages = [\n");
-            var ids = std.StringHashMap(void).init(allocator);
-            defer ids.deinit();
-            for (state) |other| {
-                if (!eql(other.remote, item.remote) or ids.contains(other.id)) continue;
-                try ids.put(other.id, {});
-                try writer.writeAll("   ");
-                try writeString(writer, other.id);
-                try writer.writeAll(",\n");
+    if (flatpak_available) {
+        const account = try pm.user_account.caller(allocator, context.environ);
+        defer account.deinit(allocator);
+        const targets: []const []const u8 = if (account.uid == 0) &.{"system"} else &.{ "system", account.username };
+        for (targets) |name| {
+            const target = try Target.resolve(context, name);
+            defer target.deinit(allocator);
+            const state = try flatpakRefs(context, target);
+            for (state, 0..) |item, index| {
+                // One application ID per target is the current reconciliation
+                // boundary. Do not silently drop alternate installed refs.
+                for (state[0..index]) |previous| if (eql(previous.id, item.id)) return error.AmbiguousFlatpakRef;
+                try writeFlatpakEntry(writer, name, item);
             }
-            try writer.writeAll("]\n");
         }
     }
+    try writer.writeAll("]\n");
     // Existing unmanaged AppImages are not exported as declarative sources:
     // their installed binary is not a reproducible release source.
-
 }
 
 test "dependency protection follows transitive and optional reverse links" {
@@ -1071,22 +1200,202 @@ test "dependency protection follows transitive and optional reverse links" {
     try std.testing.expect(keep.contains("library") and keep.contains("helper") and !keep.contains("orphan"));
 }
 
-test "declarative Flatpak updates require the declared scope and origin" {
+test "declarative Flatpak updates require the declared scope, origin and ref pins" {
     const config: schema.Flatpak = .{ .sources = &.{
-        .{ .users = &.{"bluewy"}, .remote = "flathub", .packages = &.{"org.example.App"} },
+        .{ .users = &.{"bluewy"}, .remote = "flathub", .packages = &.{"org.example.App"}, .pins = &.{.{ .id = "org.example.App", .arch = "x86_64", .branch = "stable" }} },
     } };
-    try std.testing.expect(flatpakDeclared(config, "org.example.App", "bluewy", "flathub"));
-    try std.testing.expect(!flatpakDeclared(config, "org.example.App", "system", "flathub"));
-    try std.testing.expect(!flatpakDeclared(config, "org.example.App", "bluewy", "other"));
-    try std.testing.expect(!flatpakDeclared(config, "org.example.Other", "bluewy", "flathub"));
+    var ref: FlatpakRef = .{ .id = "org.example.App", .remote = "flathub", .arch = "x86_64", .branch = "stable", .commit = "" };
+    try std.testing.expect(flatpakDeclared(config, "bluewy", ref));
+    try std.testing.expect(!flatpakDeclared(config, "system", ref));
+    ref.remote = "other";
+    try std.testing.expect(!flatpakDeclared(config, "bluewy", ref));
+    ref.remote = "flathub";
+    ref.branch = "beta";
+    try std.testing.expect(!flatpakDeclared(config, "bluewy", ref));
+    ref.branch = "stable";
+    ref.arch = "aarch64";
+    try std.testing.expect(!flatpakDeclared(config, "bluewy", ref));
+}
+
+test "ignored application identities protect only their declared targets" {
+    const config: schema.Flatpak = .{ .ignores = &.{
+        .{ .id = "org.example.App", .users = &.{"bluewy"} },
+        .{ .id = "org.example.Other", .users = &.{"system"}, .remote = "flathub", .branch = "stable" },
+    } };
+    var ref: FlatpakRef = .{ .id = "org.example.App", .remote = "flathub", .arch = "x86_64", .branch = "stable", .commit = "" };
+    try std.testing.expect(flatpakIgnored(config, "bluewy", ref));
+    try std.testing.expect(!flatpakIgnored(config, "system", ref));
+    try std.testing.expect(!flatpakDeclared(config, "bluewy", ref));
+    ref.id = "org.example.Other";
+    try std.testing.expect(flatpakIgnored(config, "system", ref));
+    ref.branch = "beta";
+    try std.testing.expect(!flatpakIgnored(config, "system", ref));
+    const appimage: schema.AppImage = .{ .packages = &.{.{ .name = "manual", .users = &.{"bluewy"}, .ignore = true }} };
+    try std.testing.expect(appimageDeclared(appimage, "bluewy", "manual"));
+    try std.testing.expect(!appimageDeclared(appimage, "system", "manual"));
+}
+
+test "application pruning always includes system but not undeclared or ignore-only users" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parsed = try schema.parse(a,
+        \\[pkgs]
+        \\list=[
+        \\  {from="flatpak",id="org.example.App",users=["bluewy"],ignore=true},
+        \\  {from="flatpak",id="org.example.Managed",users=["jason"]},
+        \\  {from="flatpak",id="org.example.Other",users=["jason"],remote="other"},
+        \\  {from="appimage",name="demo",users=["bluewy"],ignore=true},
+        \\  {from="appimage",name="managed",users=["jason"],url="https://example.org/demo"},
+        \\]
+    );
+    defer parsed.deinit();
+    const flatpak = parsed.value.flatpak.?;
+    const appimage = parsed.value.appimage.?;
+    const flatpak_targets = try flatpakTargets(a, flatpak, true);
+    const image_targets = try appimagePruneTargets(a, appimage, true);
+    for ([_][]const []const u8{ flatpak_targets, image_targets }) |targets| {
+        try std.testing.expectEqual(@as(usize, 2), targets.len);
+        try std.testing.expect(contains(targets, "system"));
+        try std.testing.expect(contains(targets, "jason"));
+        try std.testing.expect(!contains(targets, "bluewy"));
+    }
+    const without_prune = try flatpakTargets(a, flatpak, false);
+    try std.testing.expectEqual(@as(usize, 1), without_prune.len);
+    try std.testing.expectEqualStrings("jason", without_prune[0]);
+    try std.testing.expectEqual(@as(usize, 0), (try appimagePruneTargets(a, appimage, false)).len);
+    const empty_flatpak = try flatpakTargets(a, .{}, true);
+    const empty_appimage = try appimagePruneTargets(a, .{}, true);
+    try std.testing.expectEqualStrings("system", empty_flatpak[0]);
+    try std.testing.expectEqualStrings("system", empty_appimage[0]);
+    try std.testing.expectEqual(@as(usize, 1), empty_flatpak.len);
+    try std.testing.expectEqual(@as(usize, 1), empty_appimage.len);
+    try std.testing.expectEqual(@as(usize, 0), (try flatpakTargets(a, .{ .prune = false }, true)).len);
+    try std.testing.expectEqual(@as(usize, 0), (try appimagePruneTargets(a, .{ .prune = false }, true)).len);
+}
+
+test "empty Flatpak state plans removals across remotes without touching ignores" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const state = [_]FlatpakRef{
+        .{ .id = "org.example.App", .remote = "flathub", .arch = "x86_64", .branch = "stable", .commit = "" },
+        .{ .id = "org.example.Other", .remote = "other", .arch = "x86_64", .branch = "beta", .commit = "" },
+    };
+    var plan: Plan = .{};
+    try planFlatpakState(a, .{}, "system", &state, true, &plan);
+    try std.testing.expectEqual(@as(usize, 0), plan.install.items.len);
+    try std.testing.expectEqual(@as(usize, 2), plan.remove.items.len);
+    try std.testing.expectEqualStrings("other", plan.remove.items[1].remote);
+    try std.testing.expectEqualStrings("app/org.example.Other/x86_64/beta", plan.remove.items[1].ref);
+    try std.testing.expectEqualStrings("system", plan.remove.items[1].scope);
+
+    const ignored: schema.Flatpak = .{ .ignores = &.{.{ .id = "org.example.App" }} };
+    plan = .{};
+    try planFlatpakState(a, ignored, "system", &state, true, &plan);
+    try std.testing.expectEqual(@as(usize, 1), plan.remove.items.len);
+    try std.testing.expectEqualStrings("org.example.Other", plan.remove.items[0].name);
+
+    plan = .{};
+    try planFlatpakState(a, .{ .prune = false }, "system", &state, true, &plan);
+    try planFlatpakState(a, .{}, "system", &state, false, &plan);
+    try std.testing.expectEqual(@as(usize, 0), plan.remove.items.len);
+}
+
+test "Flatpak reconciliation keeps declarations across all remotes in a scope" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config: schema.Flatpak = .{ .sources = &.{
+        .{ .remote = "flathub", .packages = &.{"org.example.App"} },
+        .{ .remote = "other", .packages = &.{"org.example.Other"} },
+    } };
+    const state = [_]FlatpakRef{
+        .{ .id = "org.example.App", .remote = "flathub", .arch = "x86_64", .branch = "stable", .commit = "" },
+        .{ .id = "org.example.Other", .remote = "other", .arch = "x86_64", .branch = "stable", .commit = "" },
+        .{ .id = "org.example.Obsolete", .remote = "third", .arch = "x86_64", .branch = "stable", .commit = "" },
+    };
+    var plan: Plan = .{};
+    try planFlatpakState(a, config, "system", &state, true, &plan);
+    try std.testing.expectEqual(@as(usize, 0), plan.install.items.len);
+    try std.testing.expectEqual(@as(usize, 1), plan.remove.items.len);
+    try std.testing.expectEqualStrings("org.example.Obsolete", plan.remove.items[0].name);
 }
 
 test "scoped flatpak ref rows retain full origin and exact branch" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const refs = try parseFlatpakRefs(a, "org.example.App\tflathub\tx86_64\tstable\t0123456789abcdef\n");
+    const refs = try parseFlatpakRefs(a, "org.example.App\tflathub\tx86_64\tstable\n", .installed);
     try std.testing.expectEqual(@as(usize, 1), refs.len);
     try std.testing.expectEqualStrings("app/org.example.App/x86_64/stable", try fullRef(a, refs[0]));
     try std.testing.expectEqualStrings("flathub", refs[0].remote);
+    try std.testing.expectEqualStrings("", refs[0].commit);
+
+    const commit = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const remote = try parseFlatpakRefs(a, "org.example.App\tflathub\tx86_64\tstable\t" ++ commit ++ "\n", .remote);
+    try std.testing.expectEqualStrings(commit, remote[0].commit);
+    try std.testing.expectEqualStrings(commit, try checkedFlatpakCommit(commit[0..12], commit ++ "\n"));
+    try std.testing.expectError(error.InvalidFlatpakCommit, checkedFlatpakCommit("aaaaaaaaaaaa", commit));
+    try std.testing.expectError(error.InvalidFlatpakCommit, checkedFlatpakCommit(commit[0..12], "0123456789ab"));
+    try std.testing.expectError(error.InvalidFlatpakOutput, parseFlatpakRefs(a, "org.example.App\tflathub\tx86_64\tstable\n", .remote));
+    try std.testing.expectError(error.InvalidFlatpakOutput, parseFlatpakRefs(a, "org.example.App\tflathub\tx86_64\tstable\t" ++ commit ++ "\n", .installed));
+    try std.testing.expectEqual(@as(usize, 0), (try parseFlatpakRefs(a, "", .installed)).len);
+    try std.testing.expectEqual(@as(usize, 0), (try parseFlatpakRefs(a, "", .remote)).len);
+}
+
+test "canonical manifest export entries round trip through validation" {
+    const a = std.testing.allocator;
+    var buffer = std.Io.Writer.Allocating.init(a);
+    defer buffer.deinit();
+    try writeExportSettings(&buffer.writer);
+    try writeNativeEntry(&buffer.writer, "repo", "linux", false);
+    try writeNativeEntry(&buffer.writer, "aur", "demo-git", false);
+    try writeNativeEntry(&buffer.writer, "alpm", "manual", true);
+    try writeFlatpakEntry(&buffer.writer, "bluewy", .{ .id = "org.example.App", .remote = "flathub", .arch = "x86_64", .branch = "stable", .commit = "" });
+    try buffer.writer.writeAll("]\n");
+    const parsed = try schema.parse(a, buffer.writer.buffered());
+    defer parsed.deinit();
+    try std.testing.expect(contains(parsed.value.alpm.?.ignore, "manual"));
+    try std.testing.expectEqualStrings("linux", parsed.value.alpm.?.repo.?.packages[0].name);
+    try std.testing.expectEqualStrings("bluewy", parsed.value.flatpak.?.sources[0].users[0]);
+    try std.testing.expectEqualStrings("stable", parsed.value.flatpak.?.sources[0].pins[0].branch.?);
+    try std.testing.expect(!parsed.value.alpm.?.prune.enabled);
+    try std.testing.expect(!parsed.value.flatpak.?.prune);
+    try std.testing.expect(!parsed.value.appimage.?.prune);
+}
+
+test "ignored packages reject explicit declarative force requests before backend access" {
+    var tc: @import("test_support.zig").TestContext = .{};
+    tc.init();
+    defer tc.deinit();
+    const a = tc.arena.allocator();
+    const manifest = try schema.parse(a, "[pkgs]\nlist=[{from='alpm',name='manual',ignore=true},{from='flatpak',id='org.example.App',ignore=true},{from='appimage',name='image',ignore=true}]");
+    defer manifest.deinit();
+    const legacy = try spec.Manifest.load(a);
+    const public = try @import("../cli/source_first.zig").load(a, &legacy);
+    const parsed = try parser.parse(a, &public, &.{ "dec", "update", "run" });
+    try std.testing.expect(parsed == .dispatch);
+    for ([_]force.Request{
+        .{ .kind = .rebuild, .name = "manual" },
+        .{ .kind = .reinstall, .name = "org.example.App" },
+        .{ .kind = .reinstall, .name = "image" },
+    }) |request| {
+        try std.testing.expectError(error.InvalidForceTarget, validateForceRequests(&tc.context, &parsed.dispatch, manifest.value, &.{request}));
+    }
+    try std.testing.expect(std.mem.indexOf(u8, tc.stderr.written(), "protected by manifest ignore") != null);
+}
+
+test "AppImage declaration signature remains compatible with existing receipts" {
+    var tc: @import("test_support.zig").TestContext = .{};
+    tc.init();
+    defer tc.deinit();
+    const package: schema.AppImagePackage = .{ .name = "demo", .url = "https://example.org/demo" };
+    const old = "{\"name\":\"demo\",\"users\":[\"system\"],\"source\":null,\"url\":\"https://example.org/demo\",\"github\":null,\"asset\":null,\"sha256\":null}";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(old, &digest, .{});
+    try std.testing.expectEqualStrings(&std.fmt.bytesToHex(digest, .lower), try images.signature(&tc.context, package));
+    var ignored = package;
+    ignored.ignore = true;
+    try std.testing.expectEqualStrings(try images.signature(&tc.context, package), try images.signature(&tc.context, ignored));
 }

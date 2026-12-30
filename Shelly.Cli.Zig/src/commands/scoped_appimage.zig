@@ -39,7 +39,18 @@ pub fn desktopPath(context: *runtime.RuntimeContext, target: Target, name: []con
 }
 
 pub fn signature(context: *runtime.RuntimeContext, package: schema.AppImagePackage) ![]const u8 {
-    const bytes = try std.json.Stringify.valueAlloc(context.allocator, package, .{});
+    // Keep the existing on-disk declaration fingerprint stable. Ignore is a
+    // reconciliation policy, not a change to the installed image's identity.
+    const bytes = try std.json.Stringify.valueAlloc(context.allocator, .{
+        .name = package.name,
+        .users = package.users,
+        .source = package.source,
+        .url = package.url,
+        .github = package.github,
+        .asset = package.asset,
+        .sha256 = package.sha256,
+    }, .{});
+    defer context.allocator.free(bytes);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     return context.allocator.dupe(u8, &std.fmt.bytesToHex(digest, .lower));
@@ -58,7 +69,7 @@ pub fn receipt(context: *runtime.RuntimeContext, target: Target, name: []const u
 }
 
 pub fn available(context: *runtime.RuntimeContext, package: schema.AppImagePackage, current: []const u8) !?pm.appimage.AppImageUpdate {
-    if (package.source != null or package.sha256 != null) return null;
+    if (package.ignore or package.source != null or package.sha256 != null) return null;
     var updater = pm.appimage.UpdateManager{ .allocator = context.allocator, .io = context.io, .environ = context.environ, .install_directory = "", .local_db_path = "" };
     defer updater.deinit();
     if (package.github) |github| {
@@ -83,6 +94,7 @@ pub fn verifyReceipt(context: *runtime.RuntimeContext, target: Target, record: R
 }
 
 pub fn install(context: *runtime.RuntimeContext, target: Target, package: schema.AppImagePackage, update: ?pm.appimage.AppImageUpdate) !void {
+    if (package.ignore) return error.IgnoredAppImage;
     const a = context.allocator;
     const dest = try path(context, target, package.name);
     const desktop = try desktopPath(context, target, package.name);

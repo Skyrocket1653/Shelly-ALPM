@@ -75,6 +75,10 @@ pub fn build(b: *std.Build) void {
         .root_module = test_cli,
         .filters = &.{
             "fork grammar",           "manifest validation",                     "dependency protection",
+            "system_manifest",
+            "canonical manifest",     "ignored packages reject",                 "ignored application identities",
+            "declarative Flatpak",    "AppImage declaration signature",          "scoped flatpak ref rows",
+            "enabled application pruning",
             "no arguments show help", "combined search shortcodes are rejected", "help and parser errors bypass dispatch",
         },
     });

@@ -7,38 +7,43 @@ The root coordinator builds AUR and collection PKGBUILDs as nobody. Named
 application targets run with the specified NSS account credentials.
 
 ```toml
-[alpm]
-ignore = ["shelly-custom"]
-
-[alpm.aur]
-urls = ["https://aur.archlinux.org"]
-
 [alpm.prune]
 enabled = true
 keep_optional_dependencies = false
 keep_unknown_foreign_packages = false
 
-[flatpak.prune]
-enabled = false
-
-[appimage.prune]
-enabled = false
+[alpm.aur]
+urls = ["https://aur.archlinux.org"]
 
 [pkgbuild]
 paths = ["../../../pkgbuilds"]
 
-[[pkgs.boot]]
-repo = ["base", { name = "linux", from = "core" }, "linux-firmware", "git"]
+[flatpak]
+prune = true
 
-[[pkgs.desktop]]
-aur = ["example-git", { name = "another-git", from = "https://aur.archlinux.org" }]
-# pkgbuild = ["umbriel-custom"]
-flatpak = [
-    { id = "org.mozilla.firefox", remote = "flathub", users = ["system", "bluewy", "jason"] }
-]
-appimage = [
-    { name = "example", url = "https://example.org/example.AppImage", users = ["system", "bluewy"] },
-    { name = "another", github = "owner/repository", asset = "*x86_64.AppImage" }
+[appimage]
+prune = true
+
+[pkgs]
+list = [
+    # Boot
+    { from = "repo", name = "base" },
+    { from = "repo", name = "linux", repository = "core" },
+    { from = "repo", name = "linux-firmware" },
+    { from = "repo", name = "git" },
+
+    # Desktop
+    { from = "aur", name = "example-git" },
+    { from = "aur", name = "another-git", url = "https://aur.archlinux.org" },
+    { from = "pkgbuild", name = "umbriel-custom" },
+    { from = "flatpak", id = "org.mozilla.firefox", remote = "flathub", users = ["system", "bluewy", "jason"] },
+    { from = "appimage", name = "example", url = "https://example.org/example.AppImage", users = ["system", "bluewy"] },
+    { from = "appimage", name = "another", github = "owner/repository", asset = "*x86_64.AppImage" },
+
+    # Manual packages
+    { from = "alpm", name = "shelly-custom", ignore = true },
+    { from = "flatpak", id = "org.mozilla.firefox", users = ["aitor"], ignore = true },
+    { from = "appimage", name = "manual-image", ignore = true },
 ]
 ```
 
@@ -62,15 +67,17 @@ This declarative store is separate from the legacy standalone AppImage
 metadata database, which remains a user-scoped workflow.
 
 Cross-user status and update previews also request authorization so they can
-inspect each named installation. Flatpak and AppImage pruning is limited
-to declared targets, not all accounts found on the system. To explicitly
-prune an AppImage target after its last package declaration is removed:
-
-```toml
-[appimage.prune]
-enabled = true
-users = ["system", "bluewy"]
-```
+inspect each named installation. The system-wide installation is always a
+managed pruning target, even when there are no Flatpak or AppImage entries
+or corresponding settings tables. Named user installations are only managed
+when a non-ignored declaration targets that user; removing the last such
+declaration leaves that user's installation unmanaged. Shelly never enumerates
+all local accounts for pruning. Flatpak pruning covers all remotes within a
+managed target, including remotes whose last declaration was removed.
+An empty system-wide desired state therefore removes all undeclared system
+Flatpak applications and receipt-managed system AppImages, subject to ignores.
+Use `[flatpak]` or `[appimage]` with `prune = false` to preserve undeclared
+applications, or `--no-prune` for one rebuild/status.
 
 See [system package state](system-package-state.md) for shared paths and migration.
 
@@ -101,30 +108,83 @@ ignored. A non-root export groups visible Flatpak applications by installed orig
 and target. Legacy AppImages are not exported automatically because an installed
 binary is not a reproducible release source.
 
+## Package object properties
+
+| Source | Identifier | Optional properties |
+| --- | --- | --- |
+| `repo` | `name` | `repository`, `ignore` |
+| `aur` | `name` | `url`, `ignore` |
+| `pkgbuild` | `name` | `ignore` |
+| `alpm` | `name` | `ignore = true` (required) |
+| `flatpak` | `id` | `remote`, `arch`, `branch`, `users`, `ignore` |
+| `appimage` | `name` | `source`, `url`, `github`, `asset`, `sha256`, `users`, `ignore` |
+
+Unknown or source-inappropriate properties are invalid. A managed AppImage
+requires exactly one of `source`, `url`, or `github`; an ignored AppImage
+does not require a download source. Managed Flatpak entries default to
+`flathub`; optional architecture and branch pins constrain installs and
+updates. A conflicting installed ref is not silently replaced.
+
+### Ignored packages
+
+`ignore = true` protects a declaration from declarative pruning and removes
+it from installation, source-specific update and force selections. Ignored
+native names protect their mandatory dependency closure irrespective of
+native provenance; use `from = "alpm"` when the origin is unknown.
+Ignored local recipes do not need a registered PKGBUILD.
+
+The exception is repository updates: the full ALPM system upgrade still
+includes ignored repository packages. Ignore does not create a native
+hold or alter standalone Shelly commands.
+
+Flatpak and AppImage ignores apply to the specified `users` (default
+`["system"]`). A Flatpak ignore without `remote`, `arch` or `branch`
+protects any matching application ID in that target; supplied fields
+constrain the match. An ignored AppImage protects its named receipt in that
+target without requiring a source or verifying or modifying the image.
+Ignored application declarations alone do not introduce new named-user prune scopes; they can protect applications in the default system scope.
+A name cannot be both managed and ignored in the same native namespace or
+application target.
+
 ## Semantics
 
-- Categories under `[[pkgs.<name>]]` are arbitrary organizational labels.
-  The longer `[[packages.<name>]]` spelling is also accepted. Each accepts any combination of repo, aur, pkgbuild, flatpak and appimage.
-  Duplicate package declarations are rejected across categories. See
-  [local PKGBUILDs](local-pkgbuilds.md) for collection discovery and builds.
-- Omitted backends are unmanaged. ALPM pruning defaults to **enabled**, with
-  both keep options false to match Triton's original required-dependency
-  closure. Empty ALPM pruning declarations are rejected. Export and init
-  deliberately disable pruning so an exported configuration is safe to inspect.
+- Use one explicit `list` array under `[pkgs]`. The table may appear before or after backend settings.
+  A missing list (including a blank, comment-only or settings-only file) is
+  invalid and cannot trigger reconciliation. An explicitly empty `list = []`
+  is a valid desired state: it leaves ALPM unmanaged unless configured and
+  reconciles system Flatpak and receipt-managed AppImage installations when
+  their pruning switches are enabled.
+  Organize the list using comments; comments never select a backend or a user.
+  The previous root-level package array, category tables, dotted category keys
+  and backend-specific package arrays are no longer supported. Move every package into the array
+  using the appropriate source discriminator and override properties. Migrate
+  old ignored names to entries with `ignore = true`.
+- Every object requires `from` and a source-appropriate identifier.
+  Duplicate native names and duplicate application IDs/names in the same
+  installation target are rejected, including conflicting ignored and managed
+  declarations. See [local PKGBUILDs](local-pkgbuilds.md) for collection
+  discovery and builds.
+- Pruning defaults to **enabled** for declared ALPM packages and for the
+  system-wide Flatpak and AppImage scopes, even if those application backends
+  have no entries. Set `enabled = false` under `[alpm.prune]`, or
+  `prune = false` under `[flatpak]` or `[appimage]` to opt out.
+  ALPM keep options default to false. Omitted ALPM is unmanaged.
+  Explicit empty ALPM pruning declarations are rejected; an implicit
+  ignore-only ALPM policy does not enable pruning. Export and init explicitly
+  disable pruning for every backend, even if no applications can be exported,
+  so an automatically captured configuration is safe to inspect before opting in.
 - ALPM protects declared packages, their transitive mandatory dependencies,
   held/ignored packages and Shelly packages. Optional-only dependencies and
   unknown foreign packages are protected only when their respective keep
-  options are true. Flatpak/AppImage pruning defaults to disabled.
-- Migrate previous scalar `prune = true/false` settings to
-  `[alpm.prune]`, `[flatpak.prune]` or `[appimage.prune]` with `enabled`.
-  The former ALPM repo/AUR package-list tables remain accepted, but their
-  per-source prune switches are replaced by the single ALPM policy.
+  options are true.
   Removals use the native transaction with dependency cascading disabled.
   Repository installations synchronize and perform a full upgrade rather than
   a partial upgrade.
-- Each Flatpak source is unique by user target and remote. Pruning touches only
-  application IDs from that source (not runtimes). Explicitly empty lists may
-  remove the source's managed applications. Removal uses an exact application ref and rechecks its origin.
+- Each Flatpak source is unique by user target and remote. Pruning touches
+  applications across all remotes in a managed installation, not runtimes.
+  Removal uses an exact application ref and rechecks its origin. When Flatpak
+  is not installed, an empty desired state is skipped; a declared Flatpak
+  package still requires the Flatpak utility.
 - AppImage pruning requires a receipt created by a successful manifest
   installation and an exact target, path and checksum match. Unregistered and manually
   installed files are not adopted or pruned automatically. An existing image
@@ -208,9 +268,9 @@ ALPM pruning policy.
 the next service. The chosen service supplies package metadata and Git origin.
 AUR updates report their source URL in previews.
 
-An explicit per-package `from` accepts a single AUR base URL or native
-repository name. It wins over the CLI and manifest default list. Ordinary
-strings use the CLI `--aur-urls` if supplied, then `[alpm.aur].urls`, then
+An explicit per-package `url` accepts a single AUR base URL;
+`repository` pins a native repository. An AUR URL wins over the CLI and
+manifest default list. Unpinned AUR entries use the CLI `--aur-urls` if supplied, then `[alpm.aur].urls`, then
 the system `aur_urls` configuration, whose default is the official AUR.
 An explicit source never falls back. Existing foreign package installations
 do not by themselves establish provenance; future build and update selection
@@ -222,7 +282,9 @@ repository's version.
 
 `dec update list` previews and `dec update run` applies forced targets alongside
 ordinary selected updates. The target must be an installed declared package
-in a selected backend, and protected native packages cannot be forced.
+in a selected backend, and ignored declarations or protected native packages
+cannot be forced. Where an application has both managed and ignored user targets,
+only the managed targets are eligible.
 
 ```sh
 shelly dec update list --rebuild='shelly-custom|umbriel-custom'

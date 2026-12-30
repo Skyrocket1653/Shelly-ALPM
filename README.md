@@ -539,16 +539,32 @@ individual package to a repository or a single AUR service:
 [alpm.aur]
 urls = ["https://first.example", "https://aur.archlinux.org"]
 
-[[pkgs.desktop]]
-repo = ["wl-clipboard", { name = "mesa", from = "extra" }]
-aur = ["rewaita", { name = "custom-git", from = "https://other.example" }]
+[pkgs]
+list = [
+   # Desktop
+   { from = "repo", name = "wl-clipboard" },
+   { from = "repo", name = "mesa", repository = "extra" },
+   { from = "aur", name = "rewaita" },
+   { from = "aur", name = "custom-git", url = "https://other.example" },
+   { from = "pkgbuild", name = "umbriel-custom", ignore = true },
+]
 ```
 
-Both string and inline-table entries can appear in the same list. Repository
-`from` is equivalent to the qualified string `"extra/mesa"`. For unpinned
-AUR packages, the precedence is command-line `--aur-urls`, manifest
-`alpm.aur.urls`, system `aur_urls`, then the built-in official default.
-A per-package `from` always wins, and never falls back to another service.
+The `list` array under `[pkgs]` holds typed package objects and can be organized
+with comments. The source discriminator is `from`; repository pins use
+`repository`, and AUR pins use `url`. The list must be explicit, even when
+empty: a blank or settings-only file is rejected instead of pruning applications.
+Pruning defaults to true for declared ALPM packages and system-wide Flatpak
+and receipt-managed AppImage installations, even when no application packages
+are declared. Named user installations require non-ignored declarations.
+Flatpak pruning covers every remote in each managed installation.
+Set `enabled = false` under `[alpm.prune]` or `prune = false` under
+`[flatpak]` or `[appimage]` to disable it.
+For unpinned AUR packages, the precedence is command-line `--aur-urls`,
+manifest `alpm.aur.urls`, system `aur_urls`, then the built-in official default.
+A per-package override always wins and never falls back to another service.
+Use `ignore = true` to leave a package unmanaged and protected from declarative
+pruning. Full repository upgrades still include repository packages.
 Pinned AUR operations are grouped by their selected service; dependencies
 must already be installed, be available in repositories, or be resolvable
 by that operation's AUR service list. Existing foreign packages do not
