@@ -42,7 +42,7 @@ fn dispatchImpl(
         if (invocation.globals.ui_mode) try output.writeInfoFrame(context, saved) else try output.writeSuccess(context, saved);
         return 0;
     }
-    if (!@import("builtin").is_test and (std.mem.eql(u8, invocation.command.path, "shelly config reset") or std.mem.eql(u8, invocation.command.path, "shelly config parallel") or (std.mem.eql(u8, invocation.command.path, "shelly config set") and !std.ascii.eqlIgnoreCase(invocation.positionals[0], "AppImageInstallPath")))) {
+    if (!@import("builtin").is_test and (std.mem.eql(u8, invocation.command.path, "shelly config reset") or std.mem.eql(u8, invocation.command.path, "shelly config parallel") or (std.mem.eql(u8, invocation.command.path, "shelly config set") and !std.ascii.eqlIgnoreCase(invocation.positionals[0], "AppImageInstallPath") and !std.ascii.eqlIgnoreCase(invocation.positionals[0], "appimage_install_path")))) {
         if (try @import("../runtime/elevation.zig").relaunchIfNeeded(context, invocation.arguments)) |code| return code;
     }
     const manager = config_manager.Manager.init(context);
@@ -52,7 +52,7 @@ fn dispatchImpl(
         if (invocation.globals.ui_mode) {
             try output.writeConfigFrame(context, &config);
         } else if (invocation.globals.json) {
-            try output.writeDictionaryJson(context.allocator, &config, context.stdout);
+            if (context.public_json) try output.writePublicDictionaryJson(&config, context.stdout) else try output.writeDictionaryJson(context.allocator, &config, context.stdout);
             try context.stdout.writeByte('\n');
         } else {
             try output.writeListPlain(context, &config);

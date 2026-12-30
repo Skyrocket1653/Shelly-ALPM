@@ -6,12 +6,25 @@ const runtime = @import("../runtime/context.zig");
 
 const minimum_boxed_column_width: usize = 3;
 
+pub const Style = enum { grid, compact, rounded, ascii, plain };
+
+fn loadStyle(context: *runtime.RuntimeContext) Style {
+    const config = @import("../config/manager.zig").Manager.init(context).read() catch return .grid;
+    const value = config.values.get("TableStyle") orelse return .grid;
+    if (value != .string) return .grid;
+    inline for (@typeInfo(Style).@"enum".field_names) |name| {
+        if (std.ascii.eqlIgnoreCase(value.string, name)) return @field(Style, name);
+    }
+    return .grid;
+}
+
 pub const Options = struct {
+    style: Style = .grid,
     color_headers: bool = false,
     max_width: ?usize = null,
 };
 
-const Fragment = struct {
+pub const Fragment = struct {
     text: []const u8,
     width: usize,
 };
@@ -22,7 +35,7 @@ const Unit = struct {
     is_space: bool = false,
 };
 
-/// Render a compact table which preserves its natural layout for redirected
+/// Render a configured table which preserves its natural layout for redirected
 /// output and scales to the live terminal width for interactive output.
 pub fn write(
     context: *runtime.RuntimeContext,
@@ -34,11 +47,16 @@ pub fn write(
         context.stdout,
         headers,
         rows,
-        .{
-            .color_headers = output_config.supportsAnsi(context),
-            .max_width = terminal.interactiveWidth(context),
-        },
+        configuredOptions(context),
     );
+}
+
+pub fn configuredOptions(context: *runtime.RuntimeContext) Options {
+    return .{
+        .style = loadStyle(context),
+        .color_headers = output_config.supportsAnsi(context),
+        .max_width = terminal.interactiveWidth(context),
+    };
 }
 
 pub fn writeWithOptions(
@@ -71,14 +89,20 @@ pub fn writeWithOptions(
         }
     }
 
-    try border(writer, "┌", "┬", "┐", widths);
-    try writeLogicalRow(scratch, writer, headers, widths, options.color_headers);
-    try border(writer, "├", "┼", "┤", widths);
-    for (rows) |row| try writeLogicalRow(scratch, writer, row, widths, false);
-    try border(writer, "└", "┴", "┘", widths);
+    const style = options.style;
+    if (style != .plain) {
+        try border(writer, if (style == .rounded) "╭" else "┌", "┬", if (style == .rounded) "╮" else "┐", widths, style);
+    }
+    try writeLogicalRow(scratch, writer, headers, widths, options.color_headers, style);
+    if (style != .plain) try border(writer, "├", "┼", "┤", widths, style);
+    for (rows, 0..) |row, i| {
+        if (i != 0 and style != .compact and style != .plain) try border(writer, "├", "┼", "┤", widths, style);
+        try writeLogicalRow(scratch, writer, row, widths, false, style);
+    }
+    if (style != .plain) try border(writer, if (style == .rounded) "╰" else "└", "┴", if (style == .rounded) "╯" else "┘", widths, style);
 }
 
-fn boxedWidth(widths: []const usize) usize {
+pub fn boxedWidth(widths: []const usize) usize {
     var width: usize = 1;
     for (widths) |column_width| width += column_width + 3;
     return width;
@@ -88,11 +112,11 @@ fn boxOverhead(column_count: usize) usize {
     return 1 + column_count * 3;
 }
 
-fn canRenderBox(column_count: usize, max_width: usize) bool {
+pub fn canRenderBox(column_count: usize, max_width: usize) bool {
     return max_width >= boxOverhead(column_count) + column_count * minimum_boxed_column_width;
 }
 
-fn allocateWidths(
+pub fn allocateWidths(
     allocator: std.mem.Allocator,
     widths: []usize,
     max_width: usize,
@@ -142,6 +166,7 @@ fn writeLogicalRow(
     cells: []const []const u8,
     widths: []const usize,
     color_cells: bool,
+    style: Style,
 ) !void {
     const wrapped = try allocator.alloc([]const Fragment, widths.len);
     var height: usize = 1;
@@ -152,7 +177,7 @@ fn writeLogicalRow(
     }
 
     for (0..height) |line_index| {
-        try writer.writeAll("│");
+        if (style != .plain) try writer.writeAll(if (style == .ascii) "|" else "│");
         for (widths, wrapped) |width, fragments| {
             const fragment: Fragment = if (line_index < fragments.len)
                 fragments[line_index]
@@ -163,23 +188,24 @@ fn writeLogicalRow(
             try writeCellText(writer, fragment.text);
             if (color_cells and fragment.text.len != 0) try writer.writeAll(colors.reset);
             try writer.splatByteAll(' ', width - fragment.width + 1);
-            try writer.writeAll("│");
+            try writer.writeAll(if (style == .plain) " " else if (style == .ascii) "|" else "│");
         }
         try writer.writeByte('\n');
     }
 }
 
-fn border(
+pub fn border(
     writer: *std.Io.Writer,
     left: []const u8,
     middle: []const u8,
     right: []const u8,
     widths: []const usize,
+    style: Style,
 ) !void {
-    try writer.writeAll(left);
+    try writer.writeAll(if (style == .ascii) "+" else left);
     for (widths, 0..) |width, index| {
-        for (0..width + 2) |_| try writer.writeAll("─");
-        try writer.writeAll(if (index + 1 == widths.len) right else middle);
+        for (0..width + 2) |_| try writer.writeAll(if (style == .ascii) "-" else "─");
+        try writer.writeAll(if (style == .ascii) "+" else if (index + 1 == widths.len) right else middle);
     }
     try writer.writeByte('\n');
 }
@@ -217,7 +243,7 @@ fn writeStacked(
     }
 }
 
-fn wrapCell(allocator: std.mem.Allocator, value: []const u8, width: usize) ![]const Fragment {
+pub fn wrapCell(allocator: std.mem.Allocator, value: []const u8, width: usize) ![]const Fragment {
     var fragments: std.ArrayList(Fragment) = .empty;
     var logical_start: usize = 0;
     while (true) {
@@ -316,14 +342,14 @@ fn trimEndSpaces(value: []const u8, start: usize, initial_end: usize) usize {
     return end;
 }
 
-fn longestLineWidth(value: []const u8) usize {
+pub fn longestLineWidth(value: []const u8) usize {
     var maximum: usize = 0;
     var lines = std.mem.splitScalar(u8, value, '\n');
     while (lines.next()) |line| maximum = @max(maximum, displayWidth(line));
     return maximum;
 }
 
-fn displayWidth(value: []const u8) usize {
+pub fn displayWidth(value: []const u8) usize {
     var width: usize = 0;
     var index: usize = 0;
     while (index < value.len) {
@@ -334,7 +360,7 @@ fn displayWidth(value: []const u8) usize {
     return width;
 }
 
-fn writeCellText(writer: *std.Io.Writer, value: []const u8) !void {
+pub fn writeCellText(writer: *std.Io.Writer, value: []const u8) !void {
     var index: usize = 0;
     while (index < value.len) {
         const unit = nextUnit(value, index);
@@ -416,10 +442,10 @@ test "renders the existing compact box layout when it fits" {
         &.{ "one", "1" },
         &.{ "longer", "22" },
     };
-    try writeWithOptions(std.testing.allocator, &output.writer, &.{ "Name", "Value" }, &rows, .{});
+    try writeWithOptions(std.testing.allocator, &output.writer, &.{ "name", "value" }, &rows, .{ .style = .compact });
     try std.testing.expectEqualStrings(
         \\┌────────┬───────┐
-        \\│ Name   │ Value │
+        \\│ name   │ value │
         \\├────────┼───────┤
         \\│ one    │ 1     │
         \\│ longer │ 22    │
@@ -443,7 +469,7 @@ test "responsive table wraps long search rows without exceeding width" {
     try writeWithOptions(
         std.testing.allocator,
         &output.writer,
-        &.{ "Name", "Version", "Maintainer/Repository", "Last Updated/Build Date", "Description" },
+        &.{ "name", "version", "maintainer_or_repository", "last_updated_or_build_date", "description" },
         &rows,
         .{ .max_width = 79 },
     );
@@ -461,7 +487,7 @@ test "responsive table honors newlines and Unicode display width" {
     try writeWithOptions(
         std.testing.allocator,
         &output.writer,
-        &.{ "Name", "Permissions" },
+        &.{ "name", "permissions" },
         &rows,
         .{ .max_width = 24, .color_headers = true },
     );
@@ -478,12 +504,30 @@ test "very narrow tables fall back to stacked fields" {
     try writeWithOptions(
         std.testing.allocator,
         &output.writer,
-        &.{ "Name", "Description" },
+        &.{ "name", "description" },
         &rows,
         .{ .max_width = 10 },
     );
-    try std.testing.expect(std.mem.indexOf(u8, output.writer.buffered(), "Name:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output.writer.buffered(), "name:") != null);
     try std.testing.expect(std.mem.indexOf(u8, output.writer.buffered(), "┌") == null);
     var lines = std.mem.splitScalar(u8, output.writer.buffered(), '\n');
     while (lines.next()) |line| try std.testing.expect(displayWidth(line) <= 10);
+}
+
+test "grid is the default and styles share the logical row boundaries" {
+    var output = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer output.deinit();
+    const rows = [_][]const []const u8{ &.{"one"}, &.{"two"} };
+    try writeWithOptions(std.testing.allocator, &output.writer, &.{"name"}, &rows, .{});
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, output.written(), "├"));
+    output.clearRetainingCapacity();
+    try writeWithOptions(std.testing.allocator, &output.writer, &.{"name"}, &rows, .{ .style = .rounded });
+    try std.testing.expect(std.mem.startsWith(u8, output.written(), "╭"));
+    output.clearRetainingCapacity();
+    try writeWithOptions(std.testing.allocator, &output.writer, &.{"name"}, &rows, .{ .style = .ascii });
+    try std.testing.expect(std.mem.startsWith(u8, output.written(), "+"));
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "│") == null);
+    output.clearRetainingCapacity();
+    try writeWithOptions(std.testing.allocator, &output.writer, &.{"name"}, &rows, .{ .style = .plain });
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "│") == null);
 }

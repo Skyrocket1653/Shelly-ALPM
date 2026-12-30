@@ -86,7 +86,12 @@ pub fn build(b: *std.Build) void {
         .dependOn(&b.addRunArtifact(fork_tests).step);
     const output_tests = b.addTest(.{
         .root_module = test_cli,
-        .filters = &.{ "single-pane", "UI operation reporter", "terminal width" },
+        .filters = &.{
+            "single-pane",           "UI operation reporter",   "terminal width",
+            "output.layout",         "output.structured",       "output.detail",
+            "output.table",          "declarative plans group", "declarative report groups",
+            "combined update table",
+        },
     });
     b.step("output-test", "Test terminal and structured operation output")
         .dependOn(&b.addRunArtifact(output_tests).step);

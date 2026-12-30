@@ -1,5 +1,5 @@
 //! Human-editable system config uses snake_case. The internal property names
-//! and CLI JSON ABI remain unchanged. Absent keys use defaults.
+//! and framed GUI JSON ABI remain unchanged. Absent keys use defaults.
 const std = @import("std");
 const toml = @import("toml");
 
@@ -11,6 +11,7 @@ const Settings = struct {
     progress_bar_style: ?[]const u8 = null,
     progress_bar_width: ?i64 = null,
     output_mode: ?[]const u8 = null,
+    table_style: ?[]const u8 = null,
     appimage_install_path: ?[]const u8 = null,
     disable_appimage_update_check: ?bool = null,
     disable_flatpak_update_check: ?bool = null,
@@ -27,6 +28,7 @@ const Settings = struct {
     ProgressBarStyle: ?[]const u8 = null,
     ProgressBarWidth: ?i64 = null,
     OutputMode: ?[]const u8 = null,
+    TableStyle: ?[]const u8 = null,
     AppImageInstallPath: ?[]const u8 = null,
     DisableAppImageUpdateCheck: ?bool = null,
     DisableFlatpakUpdateCheck: ?bool = null,
@@ -44,6 +46,7 @@ const keys = [_]struct { model: []const u8, toml: []const u8 }{
     .{ .model = "ProgressBarStyle", .toml = "progress_bar_style" },
     .{ .model = "ProgressBarWidth", .toml = "progress_bar_width" },
     .{ .model = "OutputMode", .toml = "output_mode" },
+    .{ .model = "TableStyle", .toml = "table_style" },
     .{ .model = "AppImageInstallPath", .toml = "appimage_install_path" },
     .{ .model = "DisableAppImageUpdateCheck", .toml = "disable_appimage_update_check" },
     .{ .model = "DisableFlatpakUpdateCheck", .toml = "disable_flatpak_update_check" },
@@ -52,6 +55,16 @@ const keys = [_]struct { model: []const u8, toml: []const u8 }{
     .{ .model = "CollapsePkgbuildDiff", .toml = "collapse_pkgbuild_diff" },
     .{ .model = "AurUrls", .toml = "aur_urls" },
 };
+
+pub fn publicKey(model_key: []const u8) []const u8 {
+    for (keys) |key| if (std.mem.eql(u8, model_key, key.model)) return key.toml;
+    return model_key;
+}
+
+pub fn modelKey(toml_key: []const u8) ?[]const u8 {
+    for (keys) |key| if (std.ascii.eqlIgnoreCase(toml_key, key.toml)) return key.model;
+    return null;
+}
 
 pub fn parse(a: std.mem.Allocator, bytes: []const u8) !std.json.ObjectMap {
     var parser = toml.Parser(Settings).init(a);
@@ -104,9 +117,11 @@ test "snake_case settings preserve the model and legacy TOML is readable" {
         \\parallel_download_count = 22
         \\AurUrls = ["https://first.example", "https://aur.archlinux.org"]
         \\disable_cache_clean = true
+        \\table_style = "rounded"
     );
     try std.testing.expectEqual(@as(i64, 22), values.get("ParallelDownloadCount").?.integer);
     try std.testing.expect(values.get("DisableCacheClean").?.bool);
+    try std.testing.expectEqualStrings("rounded", values.get("TableStyle").?.string);
     const urls = values.get("AurUrls").?.array.items;
     try std.testing.expectEqualStrings("https://first.example", urls[0].string);
     try std.testing.expectEqualStrings("https://aur.archlinux.org", urls[1].string);

@@ -66,10 +66,21 @@ fn explicitLegacyAction(manifest: *const spec.Manifest, public: *const spec.Mani
 
 /// Keep the GUI's framed JSON ABI unchanged; normalize public query output only.
 fn dispatchPublic(context: *runtime.RuntimeContext, invocation: *const parser.Invocation, path: []const u8) !u8 {
-    if (!invocation.globals.json or invocation.globals.ui_mode or
+    const previous_public = context.public_json;
+    context.public_json = invocation.globals.json and !invocation.globals.ui_mode;
+    defer context.public_json = previous_public;
+    var running_list = false;
+    if (std.mem.eql(u8, path, "shelly flatpak run")) {
+        for (invocation.options) |option| {
+            if (std.mem.eql(u8, option.name, "--list") and !std.mem.eql(u8, option.value orelse "true", "false")) running_list = true;
+        }
+    }
+    if (!context.public_json or
         (std.mem.indexOf(u8, path, " query ") == null and
             !std.mem.endsWith(u8, path, " search") and !std.mem.endsWith(u8, path, " info") and
-            !std.mem.endsWith(u8, path, " update list")))
+            !std.mem.endsWith(u8, path, " update list") and
+            !std.mem.eql(u8, path, "shelly news") and
+            !std.mem.eql(u8, path, "shelly repo-db list") and !running_list))
         return context.dispatch(invocation);
 
     var buffer = std.Io.Writer.Allocating.init(context.allocator);
@@ -80,12 +91,16 @@ fn dispatchPublic(context: *runtime.RuntimeContext, invocation: *const parser.In
     const code = try context.dispatch(invocation);
     const raw = buffer.writer.buffered();
     if (code != 0) {
-        try previous.writeAll(raw);
+        if (std.mem.trim(u8, raw, " \t\r\n").len != 0) try context.stderr.writeAll(raw);
         return code;
     }
+    // Elevated children may write the response directly to inherited stdout.
+    // The declarative update path already emits its own structured document.
+    if (std.mem.trim(u8, raw, " \t\r\n").len == 0 and std.mem.startsWith(u8, path, "shelly dec ")) return code;
     var parsed = std.json.parseFromSlice(std.json.Value, context.allocator, raw, .{}) catch {
-        try previous.writeAll(raw);
-        return code;
+        try context.stderr.writeAll("Could not produce a valid JSON response.\n");
+        if (raw.len != 0) try context.stderr.writeAll(raw);
+        return 1;
     };
     defer parsed.deinit();
     var long = false;
@@ -128,7 +143,37 @@ fn writeSnakeJson(allocator: std.mem.Allocator, json: *std.json.Stringify, value
                         try name.append(allocator, '_');
                     try name.append(allocator, std.ascii.toLower(c));
                 }
-                try json.objectField(if (std.mem.eql(u8, key, "UpdateURl")) "update_url" else name.items);
+                const normalized = if (std.mem.eql(u8, key, "UpdateURl")) "update_url"
+                    else if (std.mem.eql(u8, key, "OptDepends")) "optional_depends"
+                    else if (std.mem.eql(u8, key, "OptDependsInstalled")) "optional_depends_installed"
+                    else if (std.mem.eql(u8, key, "AppImage")) "appimage"
+                    else if (std.mem.eql(u8, key, "License") and (entry.value_ptr.* == .array or entry.value_ptr.* == .null)) "licenses"
+                    else name.items;
+                if (std.mem.eql(u8, normalized, "optional_depends_installed") and object.get("OptDepends") != null) continue;
+                try json.objectField(normalized);
+                if (isRelationshipKey(normalized)) {
+                    const optional = std.mem.eql(u8, normalized, "optional_depends");
+                    const flags = object.get("OptDependsInstalled");
+                    const values = entry.value_ptr.*;
+                    if (values == .array or values == .null) {
+                        try json.beginArray();
+                        if (values == .array) for (values.array.items, 0..) |item, index| {
+                            if (item != .string) {
+                                try writeSnakeJson(allocator, json, item);
+                                continue;
+                            }
+                            const installed: ?bool = if (optional and flags != null and flags.? == .array and index < flags.?.array.items.len and flags.?.array.items[index] == .bool) flags.?.array.items[index].bool else null;
+                            try @import("../output/relationship.zig").writeJson(json, item.string, optional, installed);
+                        };
+                        try json.endArray();
+                        continue;
+                    }
+                }
+                if (entry.value_ptr.* == .null and isListKey(normalized)) {
+                    try json.beginArray();
+                    try json.endArray();
+                    continue;
+                }
                 try writeSnakeJson(allocator, json, entry.value_ptr.*);
             }
             try json.endObject();
@@ -140,6 +185,44 @@ fn writeSnakeJson(allocator: std.mem.Allocator, json: *std.json.Stringify, value
         },
         else => try json.write(value),
     }
+}
+
+fn isRelationshipKey(key: []const u8) bool {
+    for ([_][]const u8{ "depends", "make_depends", "check_depends", "optional_depends", "provides", "conflicts", "replaces" }) |name| {
+        if (std.mem.eql(u8, name, key)) return true;
+    }
+    return false;
+}
+
+fn isListKey(key: []const u8) bool {
+    for ([_][]const u8{ "licenses", "groups", "keywords", "required_by", "optional_for" }) |name| {
+        if (std.mem.eql(u8, name, key)) return true;
+    }
+    return false;
+}
+
+test "public JSON encodes constraints and optional metadata without modifying wire fields" {
+    const a = std.testing.allocator;
+    const input = try std.json.parseFromSlice(std.json.Value, a,
+        "{\"Name\":\"demo\",\"Depends\":[\"libfoo>=2:1.0\",\"glibc\"],\"OptDepends\":[\"foo: extra\"] ,\"OptDependsInstalled\":[true],\"CheckDepends\":null}", .{});
+    defer input.deinit();
+    var output = std.Io.Writer.Allocating.init(a);
+    defer output.deinit();
+    var json: std.json.Stringify = .{ .writer = &output.writer };
+    try writeSnakeJson(a, &json, input.value);
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, output.written(), .{});
+    defer parsed.deinit();
+    const object = parsed.value.object;
+    const depends = object.get("depends").?.array.items;
+    try std.testing.expectEqualStrings("libfoo", depends[0].object.get("name").?.string);
+    try std.testing.expectEqualStrings(">=", depends[0].object.get("operator").?.string);
+    try std.testing.expectEqualStrings("2:1.0", depends[0].object.get("version").?.string);
+    try std.testing.expect(depends[1].object.get("operator").? == .null);
+    const opt = object.get("optional_depends").?.array.items[0].object;
+    try std.testing.expectEqualStrings("extra", opt.get("description").?.string);
+    try std.testing.expect(opt.get("installed").?.bool);
+    try std.testing.expect(object.get("optional_depends_installed") == null);
+    try std.testing.expectEqual(@as(usize, 0), object.get("check_depends").?.array.items.len);
 }
 
 fn renderHelp(

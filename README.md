@@ -333,6 +333,53 @@ Use the command's own help to discover which flags it supports. Operation
 flags such as --no-confirm, --aur-urls, --config and --json belong to the
 applicable leaf command, not the root or intermediate command groups.
 
+CLI table headers, package-detail fields, and fixed status/action identifiers
+use lowercase snake_case (for example `current_version`, `required_by`, and
+`update_available`). Command and option names use kebab-case. Package names,
+application IDs, paths, URLs, descriptions, units, and diagnostic prose retain
+their original spelling. The framed GUI protocol is unchanged, while public
+query JSON uses snake_case keys and structured relationships. Scripts should
+use `--json` instead of parsing display tables.
+
+### Table and JSON output
+
+The shared CLI table renderer uses `grid` by default, drawing separators
+between logical rows. Select a different style in `/etc/shelly/config.toml`:
+
+```toml
+table_style = "grid" # grid, compact, rounded, ascii, plain
+```
+
+Or use `shelly config set table_style rounded`. The compact style omits
+inter-row rules; rounded uses curved outer corners; ascii uses ASCII borders;
+plain removes borders. All retain responsive wrapping and a narrow-terminal
+fallback. Configuration names are also accepted in their legacy spelling.
+
+Structured reports use nested, width-aware tables for records and arrays.
+A list of records becomes a table with named columns; a list of primitive
+values has an index and value column. Nested cells reflow into labelled fields
+when the terminal is too narrow for their borders. JSON preserves the native
+types, including null, booleans and numeric counts. Flat summaries and interactive
+transaction prompts retain their concise presentation.
+
+Declarative status/rebuild plans group `install` and `remove` by backend;
+update plans group `updates` by backend. Both render the same hierarchy for
+`--json` and tables, with a `summary` record. This replaces the earlier
+flat declarative action arrays; for example `install.repo` is the list of
+repository installations and `summary.install` is the total count.
+Fields absent from an entire backend group are omitted and missing values in
+other rows are null. Package information includes nested dependency categories,
+licenses, reverse relationships and repository origins. Human-readable size
+and date formatting is retained for terminal detail views. Public query results represent versioned
+relationships as objects, for example
+`{"name":"libfoo","operator":">=","version":"2:1.0"}`. Unconstrained
+relationships use null for operator/version; optional dependencies also
+include description and installed (null if unknown). Lists use arrays, and
+mixed-source searches return a single object with separate source arrays.
+`shelly config list --json` returns the typed settings using TOML key names.
+`--long` pretty-prints query JSON; `--raw` emits compact JSON. These public
+schemas are distinct from the stable GUI and internal build-worker protocols.
+
     shelly repo install minecraft --no-confirm
     shelly repo search minecraft
     shelly repo info minecraft

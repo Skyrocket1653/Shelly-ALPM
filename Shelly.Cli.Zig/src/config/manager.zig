@@ -167,7 +167,7 @@ pub const Manager = struct {
     pub fn update(self: Manager, key: []const u8, value: []const u8) !bool {
         var config = try self.read();
         if (!try config.set(self.context.allocator, key, value)) return false;
-        if (!@import("builtin").is_test and std.c.geteuid() != 0 and std.ascii.eqlIgnoreCase(key, "AppImageInstallPath")) {
+        if (!@import("builtin").is_test and std.c.geteuid() != 0 and (std.ascii.eqlIgnoreCase(key, "AppImageInstallPath") or std.ascii.eqlIgnoreCase(key, "appimage_install_path"))) {
             const a = self.context.allocator;
             const user_config_path = try std.fs.path.join(a, &.{ try xdg.configHome(self.context), "shelly", "config.json" });
             var object: std.json.ObjectMap = .empty;

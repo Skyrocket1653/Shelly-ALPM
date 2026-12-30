@@ -699,14 +699,8 @@ pub fn applyUpdates(context: *runtime.RuntimeContext, rows: []const UpdateRow, r
 }
 
 pub fn writeUpdates(context: *runtime.RuntimeContext, rows: []const UpdateRow) !void {
-    if (rows.len == 0) {
-        try context.stdout.writeAll("No local packages to check.\n");
-        return;
-    }
-    const a = context.allocator;
-    const cells = try a.alloc([]const []const u8, rows.len);
-    for (rows, cells) |row, *line| line.* = try a.dupe([]const u8, &.{ row.name, @tagName(row.state), row.detail, row.path });
-    try @import("../output/table.zig").write(context, &.{ "Package", "Status", "Details", "PKGBUILD" }, cells);
+    try @import("../output/structured.zig").write(context, rows, false);
+    if (rows.len == 0) try context.stdout.writeAll("No local packages to check.\n");
 }
 
 pub fn isPublicAll(invocation: *const parser.Invocation, action: []const u8) bool {
@@ -768,15 +762,8 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
             if (eql(operation, "search") and std.mem.indexOf(u8, recipe.name, invocation.positionals[0]) == null) continue;
             try matches.append(a, recipe);
         }
-        if (invocation.globals.json) {
-            try context.stdout.print("{s}\n", .{try std.json.Stringify.valueAlloc(a, matches.items, .{})});
-        } else if (matches.items.len == 0) {
-            try context.stdout.writeAll("No matching local packages.\n");
-        } else {
-            const cells = try a.alloc([]const []const u8, matches.items.len);
-            for (matches.items, cells) |recipe, *line| line.* = try a.dupe([]const u8, &.{ recipe.name, recipe.path });
-            try @import("../output/table.zig").write(context, &.{ "Package", "PKGBUILD" }, cells);
-        }
+        try @import("../output/structured.zig").write(context, matches.items, invocation.globals.json);
+        if (!invocation.globals.json and matches.items.len == 0) try context.stdout.writeAll("No matching local packages.\n");
         return;
     }
     try @import("../config/native_backend.zig").apply(context);
@@ -794,7 +781,7 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
     const rows = try a.dupe(UpdateRow, try collectUpdates(context, &index, null, has(invocation, "--no-devel")));
     try forceRows(context, rows, try force.requests(a, invocation), true);
     if (invocation.globals.json) {
-        try context.stdout.print("{s}\n", .{try std.json.Stringify.valueAlloc(a, rows, .{})});
+        try @import("../output/structured.zig").write(context, rows, true);
     } else try writeUpdates(context, rows);
     if (eql(operation, "update run")) {
         try applyUpdates(context, rows, has(invocation, "--rebuild-untracked"), invocation.globals.no_confirm, has(invocation, "--no-check"), has(invocation, "--reviewed"), aur_url, try localBuildOverrides(context, invocation));

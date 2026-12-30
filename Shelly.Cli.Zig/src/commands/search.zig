@@ -675,7 +675,31 @@ fn renderStandard(
         return;
     }
     if (invocation.globals.json) {
+        if (context.public_json and result.mode == .detail) {
+            var arena = std.heap.ArenaAllocator.init(context.allocator);
+            defer arena.deinit();
+            const document = try detail_output.standardValue(arena.allocator(), result.detail.?);
+            try @import("../output/structured.zig").writeValue(context, document, true);
+            return;
+        }
         if (result.mode == .packages) {
+            if (context.public_json) {
+                if (result.requested_local and result.requested_packages) {
+                    var json: std.json.Stringify = .{ .writer = context.stdout };
+                    try json.beginObject();
+                    try json.objectField("packages");
+                    try writeStandardPackagesJsonWith(&json, result.packages);
+                    try json.objectField("local_packages");
+                    try writeLocalPackagesJsonWith(&json, result.local_packages);
+                    try json.endObject();
+                } else if (result.requested_local) {
+                    try writeLocalPackagesJson(context.stdout, result.local_packages);
+                } else {
+                    try writeStandardPackagesJson(context.stdout, result.packages);
+                }
+                try context.stdout.writeByte('\n');
+                return;
+            }
             if (result.packages.len > 0) {
                 try writeStandardPackagesJson(context.stdout, result.packages);
                 try context.stdout.writeByte('\n');
@@ -696,7 +720,7 @@ fn renderStandard(
         .groups => {
             var rows: std.ArrayList([]const []const u8) = .empty;
             for (result.groups) |group_name| try rows.append(context.allocator, try row(context.allocator, &.{group_name}));
-            try table.write(context, &.{"Group"}, rows.items);
+            try table.write(context, &.{"group"}, rows.items);
             try context.stdout.writeByte('\n');
         },
         .detail => try writePackageDetail(context, result.detail.?),
@@ -708,7 +732,7 @@ fn renderStandard(
                     package.name,
                     try formatSize(context.allocator, size_display, package.size),
                 }));
-                try table.write(context, &.{ "Name", "Size" }, rows.items);
+                try table.write(context, &.{ "name", "size" }, rows.items);
                 try context.stdout.writeByte('\n');
             }
             if (result.packages.len > 0) {
@@ -723,7 +747,7 @@ fn renderStandard(
                 }));
                 try table.write(
                     context,
-                    &.{ "Name", "Repository", "Version", "Size", "Description" },
+                    &.{ "name", "repository", "version", "size", "description" },
                     rows.items,
                 );
                 try context.stdout.writeByte('\n');
@@ -753,6 +777,14 @@ fn renderAur(
             return;
         }
         if (invocation.globals.json) {
+            if (context.public_json) {
+                var arena = std.heap.ArenaAllocator.init(context.allocator);
+                defer arena.deinit();
+                const a = arena.allocator();
+                const document = try detail_output.aurValue(a, package);
+                try @import("../output/structured.zig").write(context, .{document}, true);
+                return;
+            }
             const single = [_]AurPackage{package};
             try writeAurPackagesJson(context.stdout, &single);
             try context.stdout.writeByte('\n');
@@ -769,6 +801,17 @@ fn renderAur(
         return;
     }
     if (invocation.globals.json) {
+        if (context.public_json and (result.standard_packages.len != 0 or optionEnabled(invocation, "--standard"))) {
+            var json: std.json.Stringify = .{ .writer = context.stdout };
+            try json.beginObject();
+            try json.objectField("aur");
+            try writeAurPackagesJsonWith(&json, result.packages);
+            try json.objectField("repo");
+            try writeStandardPackagesJsonWith(&json, result.standard_packages);
+            try json.endObject();
+            try context.stdout.writeByte('\n');
+            return;
+        }
         try writeAurPackagesJson(context.stdout, result.packages);
         try context.stdout.writeByte('\n');
         if (result.standard_packages.len > 0) {
@@ -796,7 +839,7 @@ fn renderAur(
         try rows.append(context.allocator, try row(context.allocator, &.{
             name_cell,
             package.version,
-            package.maintainer orelse "Unknown Maintainer",
+            package.maintainer orelse "unknown_maintainer",
             try formatDateTime(context.allocator, package.last_modified),
             truncate(package.description orelse "", 60),
         }));
@@ -814,7 +857,7 @@ fn renderAur(
     }
     try table.write(
         context,
-        &.{ "Name", "Version", "Maintainer/Repository", "Last Updated/Build Date", "Description" },
+        &.{ "name", "version", "maintainer_or_repository", "last_updated_or_build_date", "description" },
         rows.items,
     );
     try context.stdout.writeByte('\n');
@@ -924,32 +967,27 @@ fn renderFlatpak(
         return;
     }
 
-    var rows: std.ArrayList([]const []const u8) = .empty;
+    const structured = @import("../output/structured.zig");
+    var arena = std.heap.ArenaAllocator.init(context.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rows = std.json.Array.init(a);
     const size_display = try loadSizeDisplay(context);
     for (result.packages) |package| {
-        // Grouped wording rather than the raw token list: sixteen tokens that
-        // differ only by folder name read as noise.
-        const groups = try flatpakPermissionRows(context.allocator, package.permissions);
-        defer if (groups) |grouped| PackageManager.flatpak.permissions.freeRows(context.allocator, grouped);
-        try rows.append(context.allocator, try row(context.allocator, &.{
-            package.name,
-            package.id,
-            truncate(package.summary, 70),
-            package.remote,
-            try formatSize(context.allocator, size_display, package.download_size),
-            try formatSize(context.allocator, size_display, package.installed_size),
-            if (groups) |grouped|
-                try PackageManager.flatpak.permissions.describe(context.allocator, grouped)
-            else
-                "Unknown",
+        // Keep grouped concerns and their detail items as nested values, with
+        // null distinct from an explicitly empty permissions list.
+        const groups = try flatpakPermissionRows(a, package.permissions);
+        try rows.append(try structured.value(a, .{
+            .name = package.name,
+            .id = package.id,
+            .summary = truncate(package.summary, 70),
+            .remote = package.remote,
+            .download_size = try formatSize(a, size_display, package.download_size),
+            .installed_size = try formatSize(a, size_display, package.installed_size),
+            .permission_rows = groups,
         }));
     }
-    try table.write(
-        context,
-        &.{ "Name", "AppId", "Summary", "Remote", "Download Size", "Installed Size", "Permissions" },
-        rows.items,
-    );
-    try context.stdout.writeByte('\n');
+    try structured.writeValue(context, .{ .array = rows }, false);
 }
 
 fn writePackageDetail(context: *runtime.RuntimeContext, package: StandardPackage) !void {
@@ -1071,37 +1109,41 @@ fn writeLocalPackagesJsonWith(json: *std.json.Stringify, packages: []const Local
 
 fn writeAurPackagesJson(writer: *std.Io.Writer, packages: []const AurPackage) !void {
     var json: std.json.Stringify = .{ .writer = writer };
+    try writeAurPackagesJsonWith(&json, packages);
+}
+
+fn writeAurPackagesJsonWith(json: *std.json.Stringify, packages: []const AurPackage) !void {
     try json.beginArray();
     for (packages) |package| {
         try json.beginObject();
-        try field(&json, "Id", package.id);
-        try field(&json, "Name", package.name);
-        try field(&json, "PackageBaseId", package.package_base_id);
-        try field(&json, "PackageBase", package.package_base);
-        try field(&json, "AurBase", package.aur_base);
-        try field(&json, "Version", package.version);
-        try field(&json, "Description", package.description);
-        try field(&json, "Url", package.url);
-        try field(&json, "NumVotes", package.num_votes);
-        try field(&json, "Popularity", package.popularity);
-        try field(&json, "OutOfDate", package.out_of_date);
-        try field(&json, "Maintainer", package.maintainer);
-        try field(&json, "FirstSubmitted", package.first_submitted);
-        try field(&json, "LastModified", package.last_modified);
-        try field(&json, "UrlPath", package.url_path);
-        try field(&json, "Depends", package.depends);
-        try field(&json, "MakeDepends", package.make_depends);
-        try field(&json, "OptDepends", package.optional_depends);
-        try field(&json, "CheckDepends", package.check_depends);
-        try field(&json, "Conflicts", package.conflicts);
-        try field(&json, "Provides", package.provides);
-        try field(&json, "Replaces", package.replaces);
-        try field(&json, "Groups", package.groups);
-        try field(&json, "License", package.licenses);
-        try field(&json, "Keywords", package.keywords);
-        try field(&json, "RequiredBy", package.required_by);
-        try field(&json, "OptionalFor", package.optional_for);
-        try field(&json, "Explicit", package.explicit);
+        try field(json, "Id", package.id);
+        try field(json, "Name", package.name);
+        try field(json, "PackageBaseId", package.package_base_id);
+        try field(json, "PackageBase", package.package_base);
+        try field(json, "AurBase", package.aur_base);
+        try field(json, "Version", package.version);
+        try field(json, "Description", package.description);
+        try field(json, "Url", package.url);
+        try field(json, "NumVotes", package.num_votes);
+        try field(json, "Popularity", package.popularity);
+        try field(json, "OutOfDate", package.out_of_date);
+        try field(json, "Maintainer", package.maintainer);
+        try field(json, "FirstSubmitted", package.first_submitted);
+        try field(json, "LastModified", package.last_modified);
+        try field(json, "UrlPath", package.url_path);
+        try field(json, "Depends", package.depends);
+        try field(json, "MakeDepends", package.make_depends);
+        try field(json, "OptDepends", package.optional_depends);
+        try field(json, "CheckDepends", package.check_depends);
+        try field(json, "Conflicts", package.conflicts);
+        try field(json, "Provides", package.provides);
+        try field(json, "Replaces", package.replaces);
+        try field(json, "Groups", package.groups);
+        try field(json, "License", package.licenses);
+        try field(json, "Keywords", package.keywords);
+        try field(json, "RequiredBy", package.required_by);
+        try field(json, "OptionalFor", package.optional_for);
+        try field(json, "Explicit", package.explicit);
         try json.endObject();
     }
     try json.endArray();
@@ -1703,8 +1745,8 @@ test "default standard search renders package tables and JSON for both command f
         } else if (optionEnabled(&outcome.dispatch, "--names-only")) {
             try std.testing.expectEqualStrings("discord\nwebcord\n", rendered);
         } else {
-            try std.testing.expect(std.mem.indexOf(u8, rendered, "│ Name") != null);
-            try std.testing.expect(std.mem.indexOf(u8, rendered, "Repository") != null);
+            try std.testing.expect(std.mem.indexOf(u8, rendered, "│ name") != null);
+            try std.testing.expect(std.mem.indexOf(u8, rendered, "repository") != null);
             try std.testing.expect(std.mem.indexOf(u8, rendered, "discord").? < std.mem.indexOf(u8, rendered, "webcord").?);
             try std.testing.expect(std.mem.indexOf(u8, rendered, "Total: 3 packages") != null);
         }
@@ -1784,9 +1826,10 @@ test "AUR standard merge and Flatpak paging are serialized without subprocesses"
     tc.stdout.writer.end = 0;
     const flatpak_plain = try parser.parse(tc.arena.allocator(), &manifest, &.{ "search", "flatpak", "editor" });
     try std.testing.expectEqual(@as(u8, 0), try executeWithRunner(&tc.context, &flatpak_plain.dispatch, FlatpakFixture{}));
-    try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "Download Size") != null);
-    try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "Installed Size") != null);
-    try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "Network access; Display server: Wayland; No access to system files; No device access") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "download_size") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "installed_size") != null);
+    for ([_][]const u8{ "concern", "network", "display", "Wayland", "files_system", "devices", "absent", "granted" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), needle) != null);
     // The cell reads as concerns, not as the tokens the backend flattened.
     try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "Context=shared:network") == null);
 }
@@ -1826,7 +1869,8 @@ test "flatpak search reports unreadable permissions distinctly from no permissio
     tc.stdout.writer.end = 0;
     const as_table = try parser.parse(tc.arena.allocator(), &manifest, &.{ "search", "flatpak", "editor" });
     try std.testing.expectEqual(@as(u8, 0), try executeWithRunner(&tc.context, &as_table.dispatch, Fixture{}));
-    try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "Unknown") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "null") != null);
+    try std.testing.expect(std.mem.indexOf(u8, tc.stdout.writer.buffered(), "[]") != null);
 }
 
 test "interactive AUR search table stays within terminal width" {
@@ -1932,9 +1976,9 @@ test "AUR detail search renders package metadata and structured output" {
     try std.testing.expectEqual(@as(u8, 0), try executeWithRunner(&tc.context, &outcome.dispatch, DetailFixture{}));
     var rendered = tc.stdout.writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, rendered, "Total results") == null);
-    try std.testing.expect(std.mem.indexOf(u8, rendered, "Required By") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "required_by") != null);
     try std.testing.expect(std.mem.indexOf(u8, rendered, "aur-helper-ui") != null);
-    try std.testing.expect(std.mem.indexOf(u8, rendered, "Optional For") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "optional_for") != null);
     try std.testing.expect(std.mem.indexOf(u8, rendered, "shell-extras") != null);
 
     tc.stdout.writer.end = 0;

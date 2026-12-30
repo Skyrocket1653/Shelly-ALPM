@@ -177,8 +177,8 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
             std.mem.endsWith(u8, route.path, " info") or
             std.mem.endsWith(u8, route.path, " update list"))
         {
-            try options.append(allocator, types.flag("--long", &.{}, "Emit complete metadata as JSON"));
-            try options.append(allocator, types.flag("--raw", &.{}, "Emit metadata as JSON without table formatting"));
+            try options.append(allocator, types.flag("--long", &.{}, "Emit complete metadata as pretty-printed JSON"));
+            try options.append(allocator, types.flag("--raw", &.{}, "Emit compact metadata JSON without table formatting"));
         }
         if (eql(route.path, "all update list") or eql(route.path, "all update run")) {
             try options.append(allocator, backend_selection);
@@ -215,6 +215,8 @@ pub fn load(allocator: std.mem.Allocator, legacy: *const spec.Manifest) !spec.Ma
                 &.{"--json"}
             else
                 &.{};
+            if (eql(command.path, "shelly config set"))
+                item.description = "Set a configuration key (including table_style: grid, compact, rounded, ascii, plain).";
             item.options = try scopedOptions(allocator, legacy, command.options, names);
             try add(allocator, &commands, command.path["shelly ".len..], item);
         }

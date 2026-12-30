@@ -208,7 +208,7 @@ fn writeRunningPlain(context: *runtime.RuntimeContext, items: []const RunningIte
     };
     try table.write(
         context,
-        &.{ "Application", "Instance", "PID", "Child PID", "Arch", "Branch" },
+        &.{ "application", "instance", "pid", "child_pid", "arch", "branch" },
         rows,
     );
     try context.stdout.print("Total: {d} running Flatpak{s}\n", .{ items.len, if (items.len == 1) "" else "s" });
@@ -684,7 +684,7 @@ test "run Flatpak list renders running instances in plain and JSON output" {
     };
     var outcome = try parser.parse(arena.allocator(), &manifest, &.{ "run", "flatpak", "list" });
     try std.testing.expectEqual(@as(u8, 0), try listRunningWith(&context, &outcome.dispatch, &capture));
-    for ([_][]const u8{ "Application", "org.example.Editor", "1234", "Total: 1 running Flatpak" }) |value|
+    for ([_][]const u8{ "application", "child_pid", "org.example.Editor", "1234", "Total: 1 running Flatpak" }) |value|
         try std.testing.expect(std.mem.indexOf(u8, plain_stdout.writer.buffered(), value) != null);
 
     var json_stdout = std.Io.Writer.Allocating.init(std.testing.allocator);

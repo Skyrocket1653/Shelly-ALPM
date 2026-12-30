@@ -9,6 +9,7 @@ pub const json =
     \\  "ProgressBarStyle": "Shell",
     \\  "ProgressBarWidth": 24,
     \\  "OutputMode": "singlepane",
+    \\  "TableStyle": "grid",
     \\  "AppImageInstallPath": null,
     \\  "DisableAppImageUpdateCheck": false,
     \\  "DisableFlatpakUpdateCheck": false,

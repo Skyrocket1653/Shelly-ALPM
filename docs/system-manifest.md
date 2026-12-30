@@ -228,7 +228,10 @@ not declarative updates.
   `--rebuild-untracked` once if an existing installation has no trustworthy
   local build receipt. An unknown remote check is shown with its failure reason
   and is not rebuilt automatically. Missing Git revision baselines count as
-  untracked. Human-readable plans and updates use tables; JSON stays available.
+  untracked. Human-readable plans use distinct installation and removal tables; updates use
+  the shared configured table style. Status JSON contains install/remove arrays,
+  a numeric summary, and pruning diagnostics. Rebuild JSON reports the initial
+  plan; subsequent human-readable progress is directed to stderr.
 - Flatpak updates match declared application IDs, target user, origin, architecture
   and branch, and pin the selected commit. Ambiguous branches are refused.
 - AppImage updates follow the declared release source and asset selection.

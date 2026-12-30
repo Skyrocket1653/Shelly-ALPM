@@ -45,6 +45,12 @@ pub const Config = struct {
                 entry.value_ptr.* = incoming;
                 continue;
             }
+            if (std.mem.eql(u8, entry.key_ptr.*, "TableStyle")) {
+                if (incoming != .string) return error.InvalidConfig;
+                const canonical = canonicalChoice(enumChoices("TableStyle").?, incoming.string) orelse return error.InvalidConfig;
+                entry.value_ptr.* = .{ .string = canonical };
+                continue;
+            }
             if (!compatible(entry.key_ptr.*, entry.value_ptr.*, incoming))
                 return error.InvalidConfig;
             entry.value_ptr.* = incoming;
@@ -57,6 +63,7 @@ pub const Config = struct {
 
     pub fn findCanonicalKey(self: *const Config, requested: []const u8) ?[]const u8 {
         if (std.ascii.eqlIgnoreCase(requested, "AurUrl")) return "AurUrls";
+        if (@import("toml_storage.zig").modelKey(requested)) |key| return key;
         for (self.values.keys()) |key| {
             if (std.ascii.eqlIgnoreCase(key, requested)) return key;
         }
@@ -325,6 +332,7 @@ fn enumChoices(key: []const u8) ?[]const []const u8 {
         "SyncForce",
         "ListInstalled",
     };
+    if (std.mem.eql(u8, key, "TableStyle")) return &.{ "grid", "compact", "rounded", "ascii", "plain" };
     if (std.mem.eql(u8, key, "ProgressBarStyle")) return &.{ "Shell", "Blocks", "Pacman" };
     if (std.mem.eql(u8, key, "DownloadAddressFamilyPolicy")) return &.{
         "PreferIPv4",
@@ -361,7 +369,7 @@ test "defaults preserve reflection order and display conventions" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const config = try Config.defaults(arena.allocator());
-    try std.testing.expectEqual(@as(usize, 14), config.values.count());
+    try std.testing.expectEqual(@as(usize, 15), config.values.count());
     try std.testing.expectEqualStrings("NativePackageBackend", config.values.keys()[0]);
     try std.testing.expectEqualStrings(
         "False",
@@ -504,4 +512,19 @@ test "AUR URL list settings migrate legacy strings and retain ordered values" {
     try both.put(a, "AurUrl", .{ .string = "https://ignored.example" });
     try config.overlay(both);
     try std.testing.expectEqualStrings("https://old.example|https://aur.archlinux.org", (try config.getDisplay(a, "AurUrls")).?);
+}
+
+test "table style defaults to grid and accepts canonical configuration values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var config = try Config.defaults(a);
+    try std.testing.expectEqualStrings("grid", (try config.getDisplay(a, "table_style")).?);
+    try std.testing.expect(try config.set(a, "table_style", "rounded"));
+    try std.testing.expect(!try config.set(a, "table_style", "invalid"));
+    try std.testing.expectEqualStrings("rounded", (try config.getDisplay(a, "TableStyle")).?);
+    var overrides: std.json.ObjectMap = .empty;
+    try overrides.put(a, "TableStyle", .{ .string = "ASCII" });
+    try config.overlay(overrides);
+    try std.testing.expectEqualStrings("ascii", (try config.getDisplay(a, "table_style")).?);
 }

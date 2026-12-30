@@ -176,13 +176,14 @@ fn dispatchWithRunner(
     const backend = backendForPath(invocation.command.path) orelse return null;
     if (isFlatpakRemoteList(invocation) and !optionEnabled(invocation, "--query-search"))
         return try dispatchFlatpakRemote(context, invocation);
+    const exact_aur = backend == .aur and optionEnabled(invocation, "--query-exact");
     var result = runner.list(
         context,
         backend,
         .{
             .show_hidden = optionEnabled(invocation, "--show-hidden"),
-            .required_by = optionEnabled(invocation, "--required-by"),
-            .optional_for = optionEnabled(invocation, "--optional-for"),
+            .required_by = exact_aur or optionEnabled(invocation, "--required-by"),
+            .optional_for = exact_aur or optionEnabled(invocation, "--optional-for"),
             .aur_url = aur_url.overrideValue(invocation),
         },
     ) catch |err| {
@@ -780,34 +781,24 @@ fn writeStandardPlain(
         for (selected) |item| try context.stdout.print("{s}\n", .{item.name});
         return;
     }
-    const rows = try allocator.alloc([]const []const u8, selected.len);
+    const structured = @import("../output/structured.zig");
+    var rows = std.json.Array.init(allocator);
     const size_display = try loadSizeDisplay(context);
     const include_required_by = optionEnabled(invocation, "--required-by");
     const include_optional_for = optionEnabled(invocation, "--optional-for");
-    var headings: std.ArrayList([]const u8) = .empty;
-    try headings.appendSlice(allocator, &.{ "Name", "Repository", "Version", "Size", "Description" });
-    if (include_required_by) try headings.append(allocator, "Required By");
-    if (include_optional_for) try headings.append(allocator, "Optional For");
-    for (selected, rows) |item, *cells| {
-        var values: std.ArrayList([]const u8) = .empty;
-        try values.appendSlice(allocator, &.{
-            item.name,
-            item.installed_from orelse item.repository,
-            item.version,
-            try formatSignedSize(allocator, size_display, item.installed_size),
-            truncate(item.description, 50),
+    for (selected) |item| {
+        var record = try structured.value(allocator, .{
+            .name = item.name,
+            .repository = item.installed_from orelse item.repository,
+            .version = item.version,
+            .size = try formatSignedSize(allocator, size_display, item.installed_size),
+            .description = truncate(item.description, 50),
         });
-        if (include_required_by)
-            try values.append(allocator, try joinedNames(allocator, item.required_by));
-        if (include_optional_for)
-            try values.append(allocator, try joinedNames(allocator, item.optional_for));
-        cells.* = try values.toOwnedSlice(allocator);
+        if (include_required_by) try record.object.put(allocator, "required_by", try structured.value(allocator, item.required_by));
+        if (include_optional_for) try record.object.put(allocator, "optional_for", try structured.value(allocator, item.optional_for));
+        try rows.append(record);
     }
-    try table.write(
-        context,
-        headings.items,
-        rows,
-    );
+    try structured.writeValue(context, .{ .array = rows }, false);
     try coloredTotal(context, try std.fmt.allocPrint(allocator, "Total: {d} packages", .{selected.len}));
 }
 
@@ -833,7 +824,7 @@ fn writeAppImagePlain(context: *runtime.RuntimeContext, items: []const AppImageI
     }
     try table.write(
         context,
-        &.{ "Name", "Version", "Size", "Update Info" },
+        &.{ "name", "version", "size", "update_info" },
         rows,
     );
 }
@@ -851,31 +842,33 @@ fn writeAurPlain(
         for (selected) |item| try context.stdout.print("{s}\n", .{item.name});
         return;
     }
-    const rows = try allocator.alloc([]const []const u8, selected.len);
+    if (optionEnabled(invocation, "--query-exact")) {
+        for (selected, 0..) |item, i| {
+            if (i != 0) try context.stdout.writeByte('\n');
+            const Detail = @import("search.zig").AurPackage;
+            var detail: Detail = .{ .name = item.name, .version = item.version };
+            inline for (@typeInfo(Detail).@"struct".field_names) |member| {
+                @field(detail, member) = @field(item, member);
+            }
+            try @import("../output/detail.zig").writeAurPackageDetail(context, detail);
+        }
+        return;
+    }
+    const structured = @import("../output/structured.zig");
+    var rows = std.json.Array.init(allocator);
     const include_required_by = optionEnabled(invocation, "--required-by");
     const include_optional_for = optionEnabled(invocation, "--optional-for");
-    var headings: std.ArrayList([]const u8) = .empty;
-    try headings.appendSlice(allocator, &.{ "Name", "Version", "Description" });
-    if (include_required_by) try headings.append(allocator, "Required By");
-    if (include_optional_for) try headings.append(allocator, "Optional For");
-    for (selected, rows) |item, *cells| {
-        var values: std.ArrayList([]const u8) = .empty;
-        try values.appendSlice(allocator, &.{
-            item.name,
-            item.version,
-            truncate(item.description orelse "", 60),
+    for (selected) |item| {
+        var record = try structured.value(allocator, .{
+            .name = item.name,
+            .version = item.version,
+            .description = truncate(item.description orelse "", 60),
         });
-        if (include_required_by)
-            try values.append(allocator, try joinedNames(allocator, item.required_by orelse &.{}));
-        if (include_optional_for)
-            try values.append(allocator, try joinedNames(allocator, item.optional_for orelse &.{}));
-        cells.* = try values.toOwnedSlice(allocator);
+        if (include_required_by) try record.object.put(allocator, "required_by", try structured.value(allocator, item.required_by orelse &.{}));
+        if (include_optional_for) try record.object.put(allocator, "optional_for", try structured.value(allocator, item.optional_for orelse &.{}));
+        try rows.append(record);
     }
-    try table.write(
-        context,
-        headings.items,
-        rows,
-    );
+    try structured.writeValue(context, .{ .array = rows }, false);
     try coloredTotal(context, try std.fmt.allocPrint(
         allocator,
         "Total: {d} AUR packages installed",
@@ -900,7 +893,7 @@ fn writeFlatpakPlain(context: *runtime.RuntimeContext, items: []const FlatpakIte
     });
     try table.write(
         context,
-        &.{ "Name", "Id", "Version", "Arch", "Branch", "Summary", "Remote" },
+        &.{ "name", "id", "version", "arch", "branch", "summary", "remote" },
         rows,
     );
     try coloredTotal(context, try std.fmt.allocPrint(allocator, "Total: {d} packages", .{sorted.len}));
@@ -914,10 +907,6 @@ fn row(allocator: std.mem.Allocator, values: []const []const u8) ![]const []cons
     const result = try allocator.alloc([]const u8, values.len);
     @memcpy(result, values);
     return result;
-}
-
-fn joinedNames(allocator: std.mem.Allocator, values: []const []const u8) ![]const u8 {
-    return std.mem.join(allocator, ", ", values);
 }
 
 fn matchesQuery(invocation: *const parser.Invocation, name: []const u8, description: []const u8) bool {
@@ -1528,8 +1517,8 @@ test "standard install-reason filters apply to structured output" {
     );
     try std.testing.expectEqual(@as(?u8, 0), try dispatchWithRunner(&tc.context, &plain_outcome.dispatch, fixture));
     const plain = tc.stdout.writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, plain, "Required By") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "Optional For") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "required_by") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "optional_for") != null);
     try std.testing.expect(std.mem.indexOf(u8, plain, "desktop-meta") != null);
     try std.testing.expect(std.mem.indexOf(u8, plain, "shell-extras") != null);
 }
@@ -1588,8 +1577,8 @@ test "AUR filters apply to JSON and UI structured output" {
     );
     try std.testing.expectEqual(@as(?u8, 0), try dispatchWithRunner(&tc.context, &plain_outcome.dispatch, fixture));
     const plain = tc.stdout.writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, plain, "Required By") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "Optional For") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "required_by") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "optional_for") != null);
     try std.testing.expect(std.mem.indexOf(u8, plain, "desktop-meta") != null);
     try std.testing.expect(std.mem.indexOf(u8, plain, "shell-extras") != null);
 }
@@ -1837,4 +1826,33 @@ test "package lists render names only for shell completion" {
         }
         try std.testing.expectEqualStrings("alpha\nbeta\n", tc.stdout.writer.buffered());
     }
+}
+
+test "installed AUR exact query requests reverse relationships and renders the selected version" {
+    var tc: test_support.TestContext = .{};
+    tc.init();
+    defer tc.deinit();
+    const a = tc.arena.allocator();
+    const legacy = try spec.Manifest.load(a);
+    const source_first = @import("../cli/source_first.zig");
+    const public = try source_first.load(a, &legacy);
+    const parsed = try parser.parse(a, &public, &.{ "aur", "query", "info", "demo" });
+    try std.testing.expect(parsed == .dispatch);
+    const invocation = try source_first.translate(a, &legacy, parsed.dispatch);
+    const Fixture = struct {
+        fn list(_: @This(), _: *runtime.RuntimeContext, backend: Backend, options: ListOptions) !Result {
+            try std.testing.expectEqual(Backend.aur, backend);
+            try std.testing.expect(options.required_by and options.optional_for);
+            return .{ .aur = .{ .items = &.{
+                .{ .name = "demo", .version = "9.7-1", .depends = &.{"libfoo>=2:1.0"}, .required_by = &.{"consumer"}, .optional_for = &.{"optional-consumer"} },
+                .{ .name = "demo-extra", .version = "1" },
+            } } };
+        }
+    };
+    try std.testing.expectEqual(@as(?u8, 0), try dispatchWithRunner(&tc.context, &invocation, Fixture{}));
+    const rendered = tc.stdout.written();
+    for ([_][]const u8{ "9.7-1", "depends", "libfoo", "2:1.0", "required_by", "consumer", "optional_for", "optional-consumer" }) |value| {
+        try std.testing.expect(std.mem.indexOf(u8, rendered, value) != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "demo-extra") == null);
 }

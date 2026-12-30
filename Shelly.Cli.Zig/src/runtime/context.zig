@@ -26,6 +26,7 @@ pub const RuntimeContext = struct {
     config_path: ?[]const u8 = null,
     stdin_is_tty: bool = false,
     stdout_is_tty: bool = false,
+    public_json: bool = false,
     dispatcher: Dispatcher = .{},
     preparation_diagnostic: ?*?PackageManager.pkgbuild.parser.Diagnostic = null,
     transaction_log: ?*log.TransactionLog = null,

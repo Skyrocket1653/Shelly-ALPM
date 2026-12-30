@@ -357,6 +357,8 @@ fn executeAllWithRunner(
     } else if (invocation.globals.json) {
         try writeAllJson(context.allocator, context.stdout, results.items, local_rows);
         try context.stdout.writeByte('\n');
+    } else if (local_pkgbuild.isPublicAll(invocation, "list")) {
+        try writeCombinedPlain(context, results.items, local_rows);
     } else {
         for (results.items) |*result| try writePlain(context, result);
         if (local_rows) |rows| {
@@ -621,6 +623,55 @@ fn field(json: *std.json.Stringify, name: []const u8, value: anytype) !void {
     try json.write(value);
 }
 
+/// The source-first aggregate report groups concise backend projections under
+/// the same names as public JSON. Legacy shortcode output and framed JSON keep
+/// their existing compatibility formats.
+fn writeCombinedPlain(context: *runtime.RuntimeContext, results: []const Result, local_rows: ?[]const local_pkgbuild.UpdateRow) !void {
+    const structured = @import("../output/structured.zig");
+    var arena = std.heap.ArenaAllocator.init(context.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const size_display = try loadSizeDisplay(context);
+    var groups: std.json.ObjectMap = .empty;
+    for (results) |result| {
+        var rows = std.json.Array.init(a);
+        switch (result) {
+            .standard => |set| for (try sortedStandard(a, set.items)) |item| {
+                try rows.append(try structured.value(a, .{
+                    .name = try standardPackageLabel(a, item.old_name, item.name),
+                    .current_version = item.current_version,
+                    .new_version = if (item.new_version.len == 0 and std.mem.eql(u8, item.description, "Explicit reinstall requested")) "forced_reinstall" else item.new_version,
+                    .download_size = try formatSize(a, size_display, item.download_size),
+                    .size_difference = try formatSize(a, size_display, item.size_difference),
+                }));
+            },
+            .aur => |set| for (try sortedAur(a, set.items)) |item| {
+                try rows.append(try structured.value(a, .{
+                    .name = item.name,
+                    .version = item.version,
+                    .new_version = item.new_version,
+                    .aur_base = item.aur_base,
+                    .description = item.description,
+                }));
+            },
+            .flatpak => |set| for (try sortedFlatpak(a, set.items)) |item| {
+                try rows.append(try structured.value(a, .{
+                    .name = item.name,
+                    .id = item.id,
+                    .version = item.version,
+                    .permissions = item.permissions,
+                }));
+            },
+            .appimage => |set| for (set.items) |item| {
+                try rows.append(try structured.value(a, .{ .name = item.name, .version = item.version, .is_update_available = item.is_update_available }));
+            },
+        }
+        try groups.put(a, if (result == .standard) "repo" else @tagName(std.meta.activeTag(result)), .{ .array = rows });
+    }
+    if (local_rows) |rows| try groups.put(a, "pkgbuild", try structured.value(a, rows));
+    try structured.writeValue(context, .{ .object = groups }, false);
+}
+
 fn writePlain(context: *runtime.RuntimeContext, result: *const Result) !void {
     switch (result.*) {
         .standard => |items| try writeStandardPlain(context, items.items),
@@ -652,14 +703,14 @@ fn writeStandardPlain(context: *runtime.RuntimeContext, updates: []const Standar
         const cells = try allocator.alloc([]const u8, 5);
         cells[0] = try standardPackageLabel(allocator, update.old_name, update.name);
         cells[1] = update.current_version;
-        cells[2] = if (update.new_version.len == 0 and std.mem.eql(u8, update.description, "Explicit reinstall requested")) "Forced reinstall" else update.new_version;
+        cells[2] = if (update.new_version.len == 0 and std.mem.eql(u8, update.description, "Explicit reinstall requested")) "forced_reinstall" else update.new_version;
         cells[3] = try formatSize(allocator, size_display, update.download_size);
         cells[4] = try formatSize(allocator, size_display, update.size_difference);
         row.* = cells;
     }
     try table.write(
         context,
-        &.{ "Name", "Current Version", "New Version", "Download Size", "Size Difference" },
+        &.{ "name", "current_version", "new_version", "download_size", "size_difference" },
         rows,
     );
     try context.stdout.writeByte('\n');
@@ -677,7 +728,7 @@ fn writeAurPlain(context: *runtime.RuntimeContext, updates: []const AurUpdate) !
     const rows = try allocator.alloc([]const []const u8, sorted.len);
     for (sorted, rows) |update, *row| {
         const description = if (std.mem.trim(u8, update.description, " \t\r\n").len == 0)
-            "No Description Available"
+            "no_description_available"
         else
             truncate(update.description, 50);
         const cells = try allocator.alloc([]const u8, 5);
@@ -690,7 +741,7 @@ fn writeAurPlain(context: *runtime.RuntimeContext, updates: []const AurUpdate) !
     }
     try table.write(
         context,
-        &.{ "Name", "Installed", "Available", "AUR source", "Description" },
+        &.{ "name", "installed", "available", "aur_source", "description" },
         rows,
     );
     const message = try std.fmt.allocPrint(allocator, "AUR Total: {d} packages need updates", .{updates.len});
@@ -715,23 +766,15 @@ fn writeFlatpakPlain(context: *runtime.RuntimeContext, updates: []const FlatpakU
     defer storage.deinit();
     const allocator = storage.allocator();
     const sorted = try sortedFlatpak(allocator, updates);
-    const rows = try allocator.alloc([]const []const u8, sorted.len);
-    for (sorted, rows) |update, *row| {
-        const cells = try allocator.alloc([]const u8, 4);
-        cells[0] = update.name;
-        cells[1] = update.id;
-        cells[2] = update.version;
-        cells[3] = if (update.permissions.len == 0)
-            "No changes"
-        else
-            try std.mem.join(allocator, "\n", update.permissions);
-        row.* = cells;
-    }
-    try table.write(
-        context,
-        &.{ "Name", "Id", "Version", "Permissions" },
-        rows,
-    );
+    const structured = @import("../output/structured.zig");
+    var rows = std.json.Array.init(allocator);
+    for (sorted) |update| try rows.append(try structured.value(allocator, .{
+        .name = update.name,
+        .id = update.id,
+        .version = update.version,
+        .permissions = update.permissions,
+    }));
+    try structured.writeValue(context, .{ .array = rows }, false);
     try context.stdout.writeByte('\n');
     const message = try std.fmt.allocPrint(allocator, "Flatpak Total: {d} packages", .{updates.len});
     try writeColoredLine(context, .warning, message);
@@ -1180,6 +1223,19 @@ test "list-updates routes long and short forms to each backend" {
     }
 }
 
+test "combined update table groups selected backend reports" {
+    var tc: test_support.TestContext = .{};
+    tc.init();
+    defer tc.deinit();
+    const results = [_]Result{
+        .{ .standard = .{ .items = &.{} } },
+        .{ .appimage = .{ .items = &.{.{ .name = "Widget", .version = "2.0", .download_url = "https://example.test/widget", .is_update_available = true }} } },
+    };
+    try writeCombinedPlain(&tc.context, &results, null);
+    for ([_][]const u8{ "repo", "appimage", "Widget", "is_update_available", "true", "[]" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, tc.stdout.written(), needle) != null);
+}
+
 test "bare list-updates shortcode queries every backend in order and emits grouped JSON" {
     var tc: test_support.TestContext = .{};
     tc.init();
@@ -1551,13 +1607,13 @@ test "standard and AUR plain output mirrors legacy tables and empty states" {
         try dispatchWithRunner(&tc.context, &outcome.dispatch, AurFixture{}),
     );
     const aur_rendered = tc.stdout.writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "Name") != null);
-    try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "Installed") != null);
-    try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "Available") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "name") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "installed") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "available") != null);
     const alpha_index = std.mem.indexOf(u8, aur_rendered, "alpha") orelse return error.MissingAlpha;
     const zeta_index = std.mem.indexOf(u8, aur_rendered, "zeta") orelse return error.MissingZeta;
     try std.testing.expect(alpha_index < zeta_index);
-    try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "No Description Available") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "no_description_available") != null);
     try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "This description is deliberately longer than fifty") != null);
     try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "characters total") == null);
     try std.testing.expect(std.mem.indexOf(u8, aur_rendered, "Total: 2 packages need updates") != null);
@@ -1803,11 +1859,11 @@ test "Flatpak list-updates sorts compatibility JSON and renders table" {
         try dispatchWithRunner(&tc.context, &outcome.dispatch, FlatpakFixture{}),
     );
     const plain = tc.stdout.writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, plain, "Name") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "Id") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "Version") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "Permissions") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "No changes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "name") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "id") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "version") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "permissions") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plain, "[]") != null);
     try std.testing.expect(std.mem.indexOf(u8, plain, "Add: network") != null);
     try std.testing.expect(std.mem.indexOf(u8, plain, "Remove: ipc") != null);
     const plain_alpha_index = std.mem.indexOf(u8, plain, "org.alpha.App") orelse return error.MissingAlpha;

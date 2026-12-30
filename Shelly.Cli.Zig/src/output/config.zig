@@ -11,17 +11,29 @@ pub fn writeListPlain(
     context: *runtime.RuntimeContext,
     config: *const model.Config,
 ) !void {
+    const key_map = @import("../config/toml_storage.zig");
     var width: usize = 0;
-    for (config.values.keys()) |key| width = @max(width, key.len);
+    for (config.values.keys()) |key| width = @max(width, key_map.publicKey(key).len);
     const use_color = supportsAnsi(context);
     for (config.values.keys()) |key| {
+        const name = key_map.publicKey(key);
         if (use_color) try context.stdout.writeAll(colors.colorCode(.info));
-        try context.stdout.print("{s}", .{key});
-        try context.stdout.splatByteAll(' ', width - key.len);
+        try context.stdout.print("{s}", .{name});
+        try context.stdout.splatByteAll(' ', width - name.len);
         if (use_color) try context.stdout.writeAll(colors.reset);
         const value = try config.getDisplay(context.allocator, key);
         try context.stdout.print("  {s}\n", .{value orelse "(null)"});
     }
+}
+
+pub fn writePublicDictionaryJson(config: *const model.Config, writer: *std.Io.Writer) !void {
+    var json: std.json.Stringify = .{ .writer = writer };
+    try json.beginObject();
+    for (config.values.keys()) |key| {
+        try json.objectField(@import("../config/toml_storage.zig").publicKey(key));
+        try json.write(config.values.get(key).?);
+    }
+    try json.endObject();
 }
 
 pub fn writeDictionaryJson(
@@ -36,6 +48,7 @@ fn writeDictionary(allocator: std.mem.Allocator, config: *const model.Config, wr
     var json: std.json.Stringify = .{ .writer = writer };
     try json.beginObject();
     for (config.values.keys()) |key| {
+        if (legacy_ui and std.mem.eql(u8, key, "TableStyle")) continue;
         if (std.mem.eql(u8, key, "AurUrls")) {
             try json.objectField(if (legacy_ui) "AurUrl" else key);
             if (legacy_ui) {
@@ -720,4 +733,22 @@ fn timestamp(context: *runtime.RuntimeContext) ![]const u8 {
     const seconds = std.Io.Clock.real.now(context.io).toSeconds();
     if (seconds < 0) return error.InvalidTimestamp;
     return format.formatIsoDateTimeUtc(context.allocator, seconds);
+}
+
+
+test "public configuration JSON retains native types and snake_case names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const config = try model.Config.defaults(a);
+    var out = std.Io.Writer.Allocating.init(a);
+    defer out.deinit();
+    try writePublicDictionaryJson(&config, &out.writer);
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, a, out.written(), .{});
+    const object = parsed.object;
+    try std.testing.expectEqualStrings("grid", object.get("table_style").?.string);
+    try std.testing.expectEqual(@as(i64, 100), object.get("parallel_download_count").?.integer);
+    try std.testing.expect(!object.get("disable_cache_clean").?.bool);
+    try std.testing.expectEqualStrings("https://aur.archlinux.org", object.get("aur_urls").?.array.items[0].string);
+    try std.testing.expect(object.get("TableStyle") == null);
 }

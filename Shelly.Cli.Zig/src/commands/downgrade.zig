@@ -597,13 +597,13 @@ fn writeCandidates(
             const candidate = group.candidates[group.candidates.len - 1 - index];
             const values = try allocator.alloc([]const u8, 3);
             values[0] = candidate.filename;
-            values[1] = locationName(candidate);
-            values[2] = if (candidate.is_installed) "True" else "False";
+            values[1] = if (candidate.source.is_remote()) "remote" else "local";
+            values[2] = if (candidate.is_installed) "true" else "false";
             cells.* = values;
         }
         try table.write(
             context,
-            &.{ "Filename", "Location", "Installed" },
+            &.{ "filename", "location", "installed" },
             rows,
         );
     }

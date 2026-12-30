@@ -544,7 +544,7 @@ fn writePlan(
         row.* = try storage.allocator().dupe([]const u8, &.{target});
     try table.write(
         context,
-        &.{"Target"},
+        &.{"target"},
         rows,
     );
 }

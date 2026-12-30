@@ -1,4 +1,5 @@
 const force = @import("force_options.zig");
+const structured = @import("../output/structured.zig");
 const std = @import("std");
 const pm = @import("PackageManager");
 const schema = @import("system_manifest.zig");
@@ -20,7 +21,7 @@ const Backend = enum { repo, aur, pkgbuild, alpm, flatpak, appimage };
 const Action = struct {
     backend: Backend,
     name: []const u8,
-    scope: []const u8 = "",
+    scope: []const u8 = "system",
     remote: []const u8 = "",
     directory: []const u8 = "",
     ref: []const u8 = "",
@@ -160,6 +161,9 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
     const plan = try makePlan(context, invocation, parsed.value, &local_index);
     try showPlan(context, plan, invocation.globals.json);
     if (!eql(command, "rebuild") or enabled(invocation, "--dry-run")) return 0;
+    const plan_output = context.stdout;
+    defer context.stdout = plan_output;
+    if (invocation.globals.json) context.stdout = context.stderr;
     if (plan.install.items.len + plan.remove.items.len == 0) return 0;
     if (!invocation.globals.no_confirm and !try confirm(context, "Apply installations and recheck pruning?")) return 0;
     // Install repository targets together with a full supported system upgrade,
@@ -168,7 +172,7 @@ fn execute(context: *runtime.RuntimeContext, invocation: *const parser.Invocatio
     const fresh = try makePlan(context, invocation, parsed.value, &local_index);
     if (fresh.install.items.len != 0) return error.InstallationIncomplete;
     if (fresh.remove.items.len == 0) return 0;
-    try showPlan(context, fresh, invocation.globals.json);
+    try showPlan(context, fresh, false);
     if (!invocation.globals.no_confirm and !try confirm(context, "Remove the listed undeclared packages?")) return 0;
     try removeAll(context, fresh.remove.items);
     const final = try makePlan(context, invocation, parsed.value, &local_index);
@@ -191,7 +195,7 @@ const UpdateRow = struct {
     state: []const u8 = "update_available",
     current_version: []const u8 = "",
     new_version: []const u8 = "",
-    scope: []const u8 = "",
+    scope: []const u8 = "system",
     remote: []const u8 = "",
     recipe: []const u8 = "",
     detail: []const u8 = "",
@@ -616,29 +620,26 @@ fn executeUpdates(context: *runtime.RuntimeContext, invocation: *const parser.In
 
     const local_updates = local_pkgbuild.hasUpdates(local_rows, rebuild_untracked);
     const has_updates = repo_updates != 0 or aur_targets.items.len != 0 or forced_aur.items.len != 0 or local_updates or flatpak_targets.items.len != 0 or forced_flatpak.items.len != 0 or image_targets.items.len != 0 or forced_images.items.len != 0;
-    if (invocation.globals.json) {
-        try context.stdout.print("{s}\n", .{try std.json.Stringify.valueAlloc(a, .{ .updates = rows.items, .full_alpm_upgrade = native != null, .has_updates = has_updates }, .{})});
-    } else {
+    var untracked_count: usize = 0;
+    if (rebuild_untracked) for (local_rows) |row| {
+        if (row.state == .untracked) untracked_count += 1;
+    };
+    try structured.write(context, .{
+        .updates = try groupReport(a, rows.items),
+        .summary = .{
+            .full_alpm_upgrade = native != null,
+            .has_updates = has_updates,
+            .rebuild_untracked = untracked_count,
+        },
+    }, invocation.globals.json);
+    if (!invocation.globals.json) {
         if (native != null) try context.stdout.writeAll("ALPM repository updates are a full system upgrade (no partial upgrades).\n");
-        if (rows.items.len != 0) {
-            const cells = try a.alloc([]const []const u8, rows.items.len);
-            for (rows.items, cells) |row, *line| {
-                const version = if (row.current_version.len != 0 or row.new_version.len != 0)
-                    try std.fmt.allocPrint(a, "{s} -> {s}", .{ row.current_version, row.new_version })
-                else "";
-                line.* = try a.dupe([]const u8, &.{ @tagName(row.backend), row.name, row.state, version, row.scope, if (row.recipe.len != 0) row.recipe else row.remote, row.detail });
-            }
-            try @import("../output/table.zig").write(context, &.{ "Backend", "Package", "Status", "Version", "Target", "Source", "Details" }, cells);
-        }
-        if (rebuild_untracked) {
-            var count: usize = 0;
-            for (local_rows) |row| if (row.state == .untracked) {
-                count += 1;
-            };
-            if (count != 0) try context.stdout.print("Rebuild {d} untracked local package(s) to establish their baseline.\n", .{count});
-        }
+        if (untracked_count != 0) try context.stdout.print("Rebuild {d} untracked local package(s) to establish their baseline.\n", .{untracked_count});
         if (!has_updates) try context.stdout.writeAll("No selected updates to apply.\n");
     }
+    const previous_output = context.stdout;
+    defer context.stdout = previous_output;
+    if (invocation.globals.json) context.stdout = context.stderr;
     if (!run or !has_updates) return 0;
     if (!invocation.globals.no_confirm and !try confirm(context, "Apply these updates?")) return 0;
 
@@ -974,28 +975,55 @@ fn planAppImage(context: *runtime.RuntimeContext, appimage: schema.AppImage, pru
     }
 }
 
-fn showPlan(context: *runtime.RuntimeContext, plan: Plan, json: bool) !void {
-    if (json) {
-        var writer: std.json.Stringify = .{ .writer = context.stdout };
-        try writer.write(.{ .install = plan.install.items, .remove = plan.remove.items, .alpm_prune_deferred = plan.alpm_prune_deferred, .ambiguous_foreign_retained = plan.ambiguous_foreign_retained });
-        try context.stdout.writeByte('\n');
-        return;
-    }
-    if (plan.install.items.len + plan.remove.items.len != 0) {
-        const a = context.allocator;
-        const cells = try a.alloc([]const []const u8, plan.install.items.len + plan.remove.items.len);
-        var i: usize = 0;
-        for ([_][]const Action{ plan.install.items, plan.remove.items }, [_][]const u8{ "Install", "Remove" }) |actions, label| {
-            for (actions) |action| {
-                cells[i] = try a.dupe([]const u8, &.{ label, @tagName(action.backend), action.name, action.scope, if (action.recipe.len != 0) action.recipe else action.remote });
-                i += 1;
+/// Keep backend order deterministic. A column is present when at least one
+/// row has a value; the renderer treats absent fields as null.
+fn groupReport(a: std.mem.Allocator, rows: anytype) !structured.Value {
+    var groups: std.json.ObjectMap = .empty;
+    for ([_]Backend{ .repo, .aur, .pkgbuild, .alpm, .flatpak, .appimage }) |backend| {
+        var items = std.json.Array.init(a);
+        const Row = @TypeOf(rows[0]);
+        const names = @typeInfo(Row).@"struct".field_names;
+        var present: [names.len]bool = undefined;
+        @memset(&present, false);
+        for (rows) |row| {
+            if (row.backend != backend) continue;
+            inline for (names, 0..) |name, i| {
+                if (comptime !std.mem.eql(u8, name, "backend")) {
+                    if (@field(row, name).len != 0) present[i] = true;
+                }
             }
         }
-        try @import("../output/table.zig").write(context, &.{ "Action", "Backend", "Package", "Target", "Source" }, cells);
+        for (rows) |row| {
+            if (row.backend != backend) continue;
+            var fields: std.json.ObjectMap = .empty;
+            inline for (names, 0..) |name, i| {
+                if (comptime !std.mem.eql(u8, name, "backend")) {
+                    const item = @field(row, name);
+                    if (present[i]) try fields.put(a, name, if (item.len == 0) .null else .{ .string = item });
+                }
+            }
+            try items.append(.{ .object = fields });
+        }
+        if (items.items.len != 0) try groups.put(a, @tagName(backend), .{ .array = items });
     }
+    return .{ .object = groups };
+}
+
+fn showPlan(context: *runtime.RuntimeContext, plan: Plan, json: bool) !void {
+    const a = context.allocator;
+    try structured.write(context, .{
+        .install = try groupReport(a, plan.install.items),
+        .remove = try groupReport(a, plan.remove.items),
+        .summary = .{
+            .install = plan.install.items.len,
+            .remove = plan.remove.items.len,
+            .alpm_prune_deferred = plan.alpm_prune_deferred,
+            .ambiguous_foreign_retained = plan.ambiguous_foreign_retained,
+        },
+    }, json);
+    if (json) return;
     if (plan.alpm_prune_deferred) try context.stdout.writeAll("ALPM removals deferred until installed dependencies are known.\n");
     if (plan.ambiguous_foreign_retained != 0) try context.stdout.print("Retained {d} foreign packages with ambiguous source; select all ALPM sources to reconcile them.\n", .{plan.ambiguous_foreign_retained});
-    try context.stdout.print("Install: {d}  Remove: {d}\n", .{ plan.install.items.len, plan.remove.items.len });
 }
 
 /// Use the same native CLI transactions as interactive commands. The
@@ -1198,6 +1226,44 @@ test "dependency protection follows transitive and optional reverse links" {
     try std.testing.expect(keep.contains("library") and !keep.contains("helper") and !keep.contains("orphan"));
     try protectDependencies(&keep, &installed, true);
     try std.testing.expect(keep.contains("library") and keep.contains("helper") and !keep.contains("orphan"));
+}
+
+test "declarative report groups share a schema without irrelevant columns" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const rows = [_]UpdateRow{
+        .{ .backend = .aur, .name = "one", .new_version = "2" },
+        .{ .backend = .repo, .name = "two", .new_version = "3" },
+        .{ .backend = .aur, .name = "three" },
+    };
+    const result = try groupReport(arena.allocator(), rows[0..]);
+    try std.testing.expectEqualStrings("repo", result.object.keys()[0]);
+    const aur = result.object.get("aur").?.array.items;
+    try std.testing.expectEqualStrings("2", aur[0].object.get("new_version").?.string);
+    try std.testing.expect(aur[1].object.get("new_version").? == .null);
+    try std.testing.expect(aur[0].object.get("recipe") == null);
+}
+
+test "declarative plans group actions and preserve typed summaries" {
+    var tc: @import("test_support.zig").TestContext = .{};
+    tc.init();
+    defer tc.deinit();
+    const a = tc.arena.allocator();
+    var plan: Plan = .{};
+    try plan.install.append(a, .{ .backend = .repo, .name = "demo" });
+    try plan.remove.append(a, .{ .backend = .aur, .name = "obsolete" });
+    try showPlan(&tc.context, plan, false);
+    const rendered = tc.stdout.writer.buffered();
+    for ([_][]const u8{ "name", "scope", "repo", "aur", "install", "remove", "summary", "alpm_prune_deferred" }) |value| {
+        try std.testing.expect(std.mem.indexOf(u8, rendered, value) != null);
+    }
+    tc.stdout.clearRetainingCapacity();
+    try showPlan(&tc.context, plan, true);
+    const parsed = try std.json.parseFromSlice(structured.Value, a, tc.stdout.written(), .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("demo", parsed.value.object.get("install").?.object.get("repo").?.array.items[0].object.get("name").?.string);
+    try std.testing.expectEqual(@as(i64, 1), parsed.value.object.get("summary").?.object.get("remove").?.integer);
+    try std.testing.expect(!parsed.value.object.get("summary").?.object.get("alpm_prune_deferred").?.bool);
 }
 
 test "declarative Flatpak updates require the declared scope, origin and ref pins" {

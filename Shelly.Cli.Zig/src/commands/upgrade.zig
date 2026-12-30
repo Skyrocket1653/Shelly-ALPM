@@ -453,7 +453,7 @@ fn renderPlannedStandardUpdates(
     try context.stdout.print("Repository ({d}):\n", .{updates.len});
     try table.write(
         context,
-        &.{ "Repository", "Package", "Old Version", "New Version", "Net Change", "Download Size" },
+        &.{ "repository", "package", "old_version", "new_version", "net_change", "download_size" },
         rows,
     );
     const formatted_download = try fmt.formatSignedSize(allocator, size_display, total_download);
@@ -565,7 +565,7 @@ fn renderStandardUpgradePreview(
     try context.stdout.writeAll("The following upgrades are planned:\n\n");
     try table.write(
         context,
-        &.{ "Repository", "Package", "Old Version", "New Version", "Net Change", "Download Size" },
+        &.{ "repository", "package", "old_version", "new_version", "net_change", "download_size" },
         rows,
     );
     const formatted_download = try fmt.formatSignedSize(allocator, size_display, total_download);
